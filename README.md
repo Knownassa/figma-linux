@@ -32,7 +32,7 @@ This is a maintained fork of [IliyaBrook/figma-linux](https://github.com/IliyaBr
 
 | Change | What it does |
 | --- | --- |
-| **One title bar, desktop-native controls (default)** | The main window is frameless and the existing caption buttons are restyled inside Figma's own 38 px tab bar, so there is no extra native title row. Button order and side follow your desktop's GTK `gtk-decoration-layout`, and the palette follows the dark/light theme (hover circle, red close). Drag and edge/corner resizing are restored by `scripts/titlebar-preload.js`. `FIGMA_TITLEBAR=macos` gives the macOS traffic lights instead; `native` restores window-manager decorations. |
+| **One title bar, desktop-native controls (default)** | The main window is frameless and the existing caption buttons are restyled inside Figma's own 38 px tab bar, so there is no extra native title row. On Cutefish OS the controls are traffic-light dots (red/yellow/green, glyph on hover); elsewhere they are desktop-style glyph buttons. Button order and side follow your desktop's GTK `gtk-decoration-layout`, and the palette follows the dark/light theme (hover circle, red close). Drag and edge/corner resizing are restored by `scripts/titlebar-preload.js`. `FIGMA_TITLEBAR=macos` gives the macOS traffic lights instead; `native` restores window-manager decorations. |
 | **Faster warm starts** | Font discovery is persisted and reused instead of re-running `fc-list` every launch, and the launcher no longer spawns `xdg-mime` when the `figma://` handler is already registered. Warm `getFonts()` dropped from 35–40 ms to 8–20 ms with zero scans; the URL-scheme check went from ~81 ms to ~5 ms. See [docs/performance.md](docs/performance.md). |
 | **Window-bounds safety net** | A window restored outside every connected display (monitor unplugged, layout changed, or a compositor whose X screen is smaller than its desktop) is clamped back into a reachable work area instead of opening where it cannot be clicked. |
 | **Tests and notes** | 99 automated tests across the build, launcher, and font pipeline, plus measured performance notes for every startup change. |
@@ -73,9 +73,24 @@ The build script performs a multi-stage pipeline:
 
 ## Installation
 
+### Download a prebuilt release
+
+Grab the latest `.deb` or `.AppImage` from the [Releases page](https://github.com/Knownassa/figma-linux/releases/latest) (check `SHA256SUMS` after downloading):
+
+```bash
+# Debian/Ubuntu
+sudo apt install ./figma-desktop_*_amd64.deb
+
+# Any distro
+chmod +x figma-desktop-*-amd64.AppImage
+./figma-desktop-*-amd64.AppImage
+```
+
+The packages are built from the official Figma installer with this repository's patches applied; Figma itself remains Figma, Inc.'s software.
+
 ### Build and install from source
 
-This fork does not publish prebuilt binaries yet. Building produces a single file you can install or run directly:
+Building produces a single file you can install or run directly:
 
 ```bash
 git clone https://github.com/Knownassa/figma-linux.git
@@ -241,7 +256,8 @@ provide a global application menu (e.g. Cutefish's panel), and Figma's own
 in-app menu and keyboard shortcuts keep working.
 
 ```bash
-FIGMA_TITLEBAR=macos ./figma-desktop-*.AppImage  # macOS traffic lights instead
+FIGMA_TITLEBAR=cutefish ./figma-desktop-*.AppImage # Coloured traffic-light dots, placed per your GTK layout (default on Cutefish OS)
+FIGMA_TITLEBAR=macos ./figma-desktop-*.AppImage  # Fixed macOS traffic lights on the left
 FIGMA_TITLEBAR=native ./figma-desktop-*.AppImage # Window-manager frames + in-window menu chevron
 ```
 

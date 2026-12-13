@@ -171,10 +171,24 @@ function sanitizeInitialBounds(options) {
 // Modes (FIGMA_TITLEBAR):
 //   system (default) - buttons look like the desktop's: order/side from GTK's
 //                      gtk-decoration-layout, theme-appropriate colours.
-//   macos            - macOS traffic lights, for a macOS-style desktop.
+//   cutefish         - traffic-light dots placed per gtk-decoration-layout
+//                      (default on Cutefish OS).
+//   macos            - fixed macOS traffic lights on the left.
 //   native           - no custom chrome; the WM draws its own decorations.
 const TITLEBAR_ENV = process.env.FIGMA_TITLEBAR;
-const TITLEBAR_MODE = TITLEBAR_ENV === 'native' || TITLEBAR_ENV === 'macos' ? TITLEBAR_ENV : 'system';
+// Cutefish OS draws macOS-style traffic lights; default to them there so the
+// app matches the rest of the desktop. FIGMA_TITLEBAR always wins.
+const IS_CUTEFISH = /cutefish/i.test(
+	`${process.env.XDG_CURRENT_DESKTOP || ''}:${process.env.DESKTOP_SESSION || ''}`
+);
+const TITLEBAR_MODE =
+	TITLEBAR_ENV === 'native' || TITLEBAR_ENV === 'macos' || TITLEBAR_ENV === 'cutefish' || TITLEBAR_ENV === 'system'
+		? TITLEBAR_ENV
+		: IS_CUTEFISH
+			? 'cutefish'
+			: 'system';
+// Style handed to titlebar-layout: coloured dots (cutefish) or desktop glyph buttons.
+const CONTROL_STYLE = TITLEBAR_MODE === 'cutefish' ? 'dots' : 'glyph';
 const CUSTOM_CHROME = TITLEBAR_MODE !== 'native';
 
 // Whether the window runs natively on Wayland (set when the electron module is
@@ -260,9 +274,10 @@ function controlGeometry() {
 	if (!titlebarLayout) return empty;
 	try {
 		const controls = desktopControls || titlebarLayout.DEFAULT_CONTROLS;
+		const metrics = titlebarLayout.metricsFor(CONTROL_STYLE);
 		return {
-			...titlebarLayout.reservedFor(controls),
-			drag: titlebarLayout.dragSegments(controls),
+			...titlebarLayout.reservedFor(controls, metrics),
+			drag: titlebarLayout.dragSegments(controls, metrics),
 		};
 	} catch (_err) {
 		return empty;
@@ -290,7 +305,7 @@ function shellTitlebarCss() {
 	if (TITLEBAR_MODE === 'macos') return `${barBackgroundCss(dark)}\n${MAC_TITLEBAR_CSS}`;
 	if (!titlebarLayout) return null;
 	const controls = desktopControls || titlebarLayout.DEFAULT_CONTROLS;
-	const controlCss = titlebarLayout.buildControlCss(controls, { dark }).css;
+	const controlCss = titlebarLayout.buildControlCss(controls, { dark, style: CONTROL_STYLE }).css;
 	return `${barBackgroundCss(dark)}\n${controlCss}`;
 }
 
@@ -534,7 +549,7 @@ Module.prototype.require = function(id) {
 				// GNOME stores the decoration layout in dconf only. Resolve it in
 				// the background (never blocking startup) and restyle the shell
 				// once it arrives.
-				if (TITLEBAR_MODE === 'system' && titlebarLayout && !desktopControls) {
+				if (CUSTOM_CHROME && TITLEBAR_MODE !== 'macos' && titlebarLayout && !desktopControls) {
 					titlebarLayout.resolveControlsAsync((resolved) => {
 						if (!resolved) return;
 						desktopControls = resolved;

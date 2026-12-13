@@ -34,6 +34,20 @@ const BUTTON_IDS = {
 // edge, vertically centred in Figma's 38 px tab bar.
 const METRICS = { button: 24, gap: 6, margin: 6, top: 7, bar: 38 };
 
+// Traffic-light geometry (Cutefish / macOS style): 12 px coloured dots, 8 px
+// apart, 12 px from the window edge, centred in the 38 px bar.
+const DOT_METRICS = { button: 12, gap: 8, margin: 12, top: 13, bar: 38 };
+
+const DOT_COLORS = {
+	close: { bg: '#ff5f57', glyph: '#5c0000' },
+	minimize: { bg: '#febc2e', glyph: '#5c3d00' },
+	maximize: { bg: '#28c840', glyph: '#0b4d12' },
+};
+
+function metricsFor(style) {
+	return style === 'dots' ? DOT_METRICS : METRICS;
+}
+
 // Used when the layout cannot be discovered. Right-hand
 // minimize/maximize/close is the Linux convention (GNOME, KDE, Xfce, Cinnamon).
 const DEFAULT_CONTROLS = { left: [], right: ['minimize', 'maximize', 'close'] };
@@ -236,7 +250,8 @@ function prefixedIds(prefix, buttons) {
 // the tab-bar space the controls need and give the preload the drag geometry.
 function buildControlCss(controls, options = {}) {
 	const dark = options.dark !== false;
-	const metrics = { ...METRICS, ...(options.metrics || {}) };
+	const dots = options.style === 'dots';
+	const metrics = { ...metricsFor(options.style), ...(options.metrics || {}) };
 	const palette = paletteFor(dark);
 	const left = (controls && controls.left) || [];
 	const right = (controls && controls.right) || [];
@@ -282,7 +297,47 @@ function buildControlCss(controls, options = {}) {
 		parts.push(`${unused.map(controlSelector).join(',\n')}{display:none!important}`);
 	}
 
-	if (used.length) {
+	if (used.length && dots) {
+		parts.push(`${idList(used)}{`);
+		parts.push('  display:flex!important;position:fixed!important;');
+		parts.push(`  top:${metrics.top}px!important;`);
+		parts.push(`  width:${metrics.button}px!important;height:${metrics.button}px!important;`);
+		parts.push(
+			`  min-width:${metrics.button}px!important;min-height:${metrics.button}px!important;`
+		);
+		parts.push('  padding:0!important;margin:0!important;border:0!important;');
+		parts.push('  border-radius:50%!important;justify-content:center!important;');
+		parts.push('  align-items:center!important;overflow:hidden!important;');
+		parts.push('  box-shadow:inset 0 0 0 .5px rgba(0,0,0,.15)!important;');
+		parts.push('  -webkit-app-region:no-drag!important;z-index:2147483000!important;');
+		parts.push('  transition:background-color .15s ease!important;');
+		parts.push('}');
+		for (const name of used) {
+			const c = DOT_COLORS[name];
+			parts.push(
+				`${controlSelector(name)}{background-color:${c.bg}!important;fill:${c.glyph}!important;color:${c.glyph}!important}`,
+				`${controlSelector(name)} svg{width:8px!important;height:8px!important;opacity:0;transition:opacity .12s ease}`,
+				`${controlSelector(name)} svg *{fill:${c.glyph}!important;stroke:none!important}`
+			);
+		}
+		// Glyphs appear while hovering the group, as on macOS.
+		parts.push(`${idList(used, ':hover svg')},\n${idList(used, ':focus-visible svg')}{opacity:.8!important}`);
+		parts.push(`${idList(used, ':active')}{filter:brightness(.85)!important}`);
+		parts.push(
+			`${used.map((name) => `html.figma-linux-inactive ${controlSelector(name)}`).join(',\n')}{` +
+				`background-color:${dark ? '#4a4a4a' : '#e2e2e2'}!important;box-shadow:none!important}`
+		);
+		parts.push(
+			`${used.map((name) => `html.figma-linux-inactive ${controlSelector(name)} svg`).join(',\n')}{opacity:0!important}`
+		);
+		parts.push(`${prefixedIds('html.figma-linux-fullscreen', used)}{display:none!important}`);
+		const fullscreenPadding = [];
+		if (reservedLeft) fullscreenPadding.push('padding-left:8px!important;');
+		if (reservedRight) fullscreenPadding.push('padding-right:8px!important;');
+		if (fullscreenPadding.length) {
+			parts.push(`html.figma-linux-fullscreen div[role="tablist"]{${fullscreenPadding.join('')}}`);
+		}
+	} else if (used.length) {
 		parts.push(`${idList(used)}{`);
 		parts.push('  display:flex!important;position:fixed!important;');
 		parts.push(`  top:${metrics.top}px!important;`);
@@ -354,6 +409,8 @@ function buildControlCss(controls, options = {}) {
 module.exports = {
 	BUTTON_IDS,
 	METRICS,
+	DOT_METRICS,
+	metricsFor,
 	DEFAULT_CONTROLS,
 	parseDecorationLayout,
 	layoutFromFiles,

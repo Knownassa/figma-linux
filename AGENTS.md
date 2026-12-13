@@ -151,7 +151,9 @@ Intercepts `Module.prototype.require('electron')` and returns a `Proxy`:
   and handles the preload's window move/resize/maximize IPC. `system` mode builds
   the stylesheet from `scripts/titlebar-layout.js`; `macos` uses the traffic
   lights. The sheet is re-inserted when `nativeTheme` reports a theme change.
-  Both modes prepend `barBackgroundCss()`: the shell view is created with a
+  `cutefish` (default when `XDG_CURRENT_DESKTOP`/`DESKTOP_SESSION` mention Cutefish)
+  reuses the layout discovery with `style: 'dots'` (`DOT_METRICS`, red/yellow/green
+  dots, glyph on hover). All custom modes prepend `barBackgroundCss()`: the shell view is created with a
   transparent background (`setBackgroundColor("#00000000")`), so a frameless
   window needs an opaque `--color-bg-toolbar` strip (`body::before`, 38 px,
   `z-index:-1`, no pointer events) behind the tab bar.
@@ -244,7 +246,7 @@ window is native Wayland):
 | `FIGMA_USE_WAYLAND=1` | Force native Wayland |
 | `FIGMA_USE_X11=1` | Force X11/XWayland even if Wayland opt-in |
 | `FIGMA_RENDERER=auto\|hardware\|software` | Graphics mode selection |
-| `FIGMA_TITLEBAR=system\|macos\|native` | Window chrome: `system` (default) = frameless window whose controls match the desktop (order/side from GTK `gtk-decoration-layout`, colours from the dark/light theme); `macos` = traffic lights in the tab bar; `native` = window-manager decorations and hidden Figma caption buttons |
+| `FIGMA_TITLEBAR=system\|cutefish\|macos\|native` | Window chrome: `system` (default) = frameless window whose controls match the desktop (order/side from GTK `gtk-decoration-layout`, colours from the dark/light theme); `macos` = traffic lights in the tab bar; `native` = window-manager decorations and hidden Figma caption buttons |
 | `FIGMA_ELECTRON_VERSION` | Override detected Electron version |
 | `FIGMA_ASAR_VERSION` | Override `@electron/asar` version (default 4.2.0) |
 | `FIGMA_FONT_CACHE_FILE` | Override persistent font-metadata cache path |

@@ -204,3 +204,30 @@ test('macOS traffic-light gaps match the runtime CSS positions', () => {
   // 12 px dots at x = 12, 32, 52 inside the 80 px zone.
   assert.deepEqual(gaps.left, [[0, 12], [24, 32], [44, 52], [64, 80]]);
 });
+
+test('dots style draws coloured traffic lights at the layout side', () => {
+	const layout = require('../titlebar-layout.js');
+	const out = layout.buildControlCss(
+		{ left: ['close', 'minimize', 'maximize'], right: [] },
+		{ style: 'dots' }
+	);
+	assert.deepEqual(out.reserved, { left: 12 * 2 + 3 * 12 + 2 * 8, right: 0 });
+	assert.match(out.css, /#__CLOSE_CAPTION_BUTTON__\{background-color:#ff5f57/);
+	assert.match(out.css, /#__MINIMIZE_CAPTION_BUTTON__\{background-color:#febc2e/);
+	assert.match(out.css, /#__MAXIMIZE_CAPTION_BUTTON__\{background-color:#28c840/);
+	assert.match(out.css, /left:12px!important/);
+	assert.match(out.css, /left:32px!important/);
+	assert.match(out.css, /left:52px!important/);
+});
+
+test('dots style mirrors to the right edge with close nearest the corner', () => {
+	const layout = require('../titlebar-layout.js');
+	const out = layout.buildControlCss(
+		{ left: [], right: ['minimize', 'maximize', 'close'] },
+		{ style: 'dots' }
+	);
+	assert.match(out.css, /CLOSE_CAPTION_BUTTON__\{right:12px!important/);
+	assert.match(out.css, /MINIMIZE_CAPTION_BUTTON__\{right:52px!important/);
+	assert.equal(layout.metricsFor('dots'), layout.DOT_METRICS);
+	assert.equal(layout.metricsFor('glyph'), layout.METRICS);
+});
