@@ -1,0 +1,77 @@
+name: build release packages
+
+# Builds the .deb, .rpm and AppImage from the official Figma installer with this
+# repository's patches and attaches them (plus SHA256SUMS) to a GitHub release.
+# Run it from the Actions tab (workflow_dispatch). The release tag defaults to
+# the Figma version that was built.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (default: the built Figma version)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        format: [deb, rpm, appimage]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y p7zip-full rpm imagemagick wget
+      - name: Build ${{ matrix.format }}
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        run: ./build.sh --build ${{ matrix.format }} --clean no
+      - name: Collect packages
+        run: |
+          mkdir -p dist
+          find . -maxdepth 4 -type f \( -name 'figma-desktop*.deb' -o -name 'figma-desktop*.rpm' -o -name 'figma-desktop*.AppImage' \) \
+            -not -path './dist/*' -exec cp -v {} dist/ \;
+          ls -la dist
+          test -n "$(ls -A dist)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-${{ matrix.format }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REQUESTED_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          cd dist
+          ls -la
+          deb=$(ls figma-desktop_*_amd64.deb | head -n 1)
+          version=${deb#figma-desktop_}
+          version=${version%_amd64.deb}
+          tag=${REQUESTED_TAG:-$version}
+          sha256sum figma-desktop* > SHA256SUMS
+          cat SHA256SUMS
+          if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "Figma Desktop $version for Linux" \
+              --notes "Linux build of Figma Desktop $version with this fork's patches. Install: \`sudo apt install ./figma-desktop_${version}_amd64.deb\`, \`sudo dnf install ./figma-desktop-*.rpm\`, or run the AppImage (chmod +x). Verify with SHA256SUMS."
+          fi
+          gh release upload "$tag" --repo "$GITHUB_REPOSITORY" --clobber figma-desktop* SHA256SUMS
