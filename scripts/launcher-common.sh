@@ -39,6 +39,37 @@ detect_display_backend() {
 		use_x11_on_wayland=false
 	fi
 	[[ ${FIGMA_USE_X11:-} == '1' ]] && use_x11_on_wayland=true
+
+	# Some compositors expose an XWayland screen that is smaller than the
+	# desktop they composite (observed on Cutefish: X root 1920x1080 while
+	# _NET_DESKTOP_GEOMETRY is 3840x1080). Windows moved outside that screen
+	# still render, but never receive pointer input — the pointer falls back
+	# to the root "X" cursor. Native Wayland has no such limitation, so prefer
+	# it when the X screen does not cover the whole desktop.
+	if [[ $is_wayland == true && $use_x11_on_wayland == true && ${FIGMA_USE_X11:-} != '1' && -n ${DISPLAY:-} ]]; then
+		if ! xwayland_screen_covers_desktop; then
+			log_message 'XWayland screen is smaller than the desktop; using native Wayland so every monitor accepts input (FIGMA_USE_X11=1 overrides)'
+			use_x11_on_wayland=false
+		fi
+	fi
+	return 0
+}
+
+# Returns: 0 if the X screen covers the desktop, 1 if it is smaller (or if the
+# geometry cannot be determined, in which case callers keep XWayland).
+xwayland_screen_covers_desktop() {
+	local root desktop
+	command -v xdpyinfo > /dev/null 2>&1 || return 0
+	command -v xprop > /dev/null 2>&1 || return 0
+	root=$(xdpyinfo 2>/dev/null | awk '/dimensions:/{print $2; exit}')
+	desktop=$(xprop -root _NET_DESKTOP_GEOMETRY 2>/dev/null | sed -n 's/.*= *//p' | head -n 1)
+	[[ $root =~ ^([0-9]+)x([0-9]+)$ ]] || return 0
+	local root_w=${BASH_REMATCH[1]} root_h=${BASH_REMATCH[2]}
+	[[ $desktop =~ ^([0-9]+),[[:space:]]*([0-9]+)$ ]] || return 0
+	local desk_w=${BASH_REMATCH[1]} desk_h=${BASH_REMATCH[2]}
+	if (( desk_w > root_w || desk_h > root_h )); then
+		return 1
+	fi
 	return 0
 }
 

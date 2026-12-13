@@ -19,8 +19,19 @@ const CHANNEL = 'figma-linux:titlebar';
 const QUERY = 'figma-linux:titlebar-query';
 
 let enabled = false;
+// Native Wayland clients cannot position themselves: BrowserWindow.setPosition/
+// setBounds only apply size changes. The drag strip therefore becomes a plain
+// -webkit-app-region:drag region (Chromium asks the compositor to move the
+// window) and only the edges that grow with setSize get resize handles.
+let wayland = false;
 try {
-	enabled = ipcRenderer.sendSync(QUERY) === true;
+	const reply = ipcRenderer.sendSync(QUERY);
+	if (reply === true) {
+		enabled = true;
+	} else if (reply && typeof reply === 'object') {
+		enabled = reply.enabled === true;
+		wayland = reply.wayland === true;
+	}
 } catch (_err) {
 	enabled = false;
 }
@@ -106,16 +117,20 @@ if (enabled) {
 		const CORNER = '12px';
 		if (IS_SHELL) {
 			// The shell view is the 38 px tab bar and owns the top edge/corners.
-			handle('w', { top: GAP, left: GAP, bottom: GAP, width: EDGE, cursor: 'w-resize' }, layer);
+			// On Wayland the window origin is fixed, so only the right edge can
+			// be resized with setSize.
+			if (!wayland) handle('w', { top: GAP, left: GAP, bottom: GAP, width: EDGE, cursor: 'w-resize' }, layer);
 			handle('e', { top: GAP, right: GAP, bottom: GAP, width: EDGE, cursor: 'e-resize' }, layer);
 		} else {
 			// App views own the remaining edges. The top edge belongs to the
 			// shell view (and Figma's 10 px drag overlay), so it is deliberately
 			// absent here. Corners are added last so they win the overlap.
 			handle('s', { bottom: GAP, left: CORNER, right: CORNER, height: EDGE, cursor: 's-resize' }, layer);
-			handle('w', { top: GAP, left: GAP, bottom: GAP, width: EDGE, cursor: 'w-resize' }, layer);
+			if (!wayland) {
+				handle('w', { top: GAP, left: GAP, bottom: GAP, width: EDGE, cursor: 'w-resize' }, layer);
+				handle('sw', { bottom: GAP, left: GAP, width: CORNER, height: CORNER, cursor: 'nesw-resize' }, layer);
+			}
 			handle('e', { top: GAP, right: GAP, bottom: GAP, width: EDGE, cursor: 'e-resize' }, layer);
-			handle('sw', { bottom: GAP, left: GAP, width: CORNER, height: CORNER, cursor: 'nesw-resize' }, layer);
 			handle('se', { bottom: GAP, right: GAP, width: CORNER, height: CORNER, cursor: 'nwse-resize' }, layer);
 		}
 		document.documentElement.appendChild(layer);
@@ -133,10 +148,20 @@ if (enabled) {
 			width: '80px',
 			height: '38px',
 			zIndex: String(Number(Z) - 10),
-			webkitAppRegion: 'no-drag',
+			// Wayland: Chromium turns the drag region into xdg_toplevel.move,
+			// because setPosition() is a no-op for native Wayland windows.
+			webkitAppRegion: wayland ? 'drag' : 'no-drag',
 			cursor: 'default',
 			userSelect: 'none',
 		});
+
+		if (wayland) {
+			// The compositor moves the window; no pointer listeners, no
+			// screenX-based bookkeeping. Chromium still handles double-click
+			// to maximize on drag regions.
+			document.documentElement.appendChild(strip);
+			return;
+		}
 
 		let active = false;
 		strip.addEventListener('pointerdown', (event) => {

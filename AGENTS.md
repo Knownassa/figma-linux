@@ -151,13 +151,18 @@ Intercepts `Module.prototype.require('electron')` and returns a `Proxy`:
 
 ### `scripts/titlebar-preload.js`
 Registered session-wide but inert unless the main process confirms the window is
-a frameless app window (synchronous IPC query):
+a frameless app window (synchronous IPC query, which also reports whether the
+window is native Wayland):
 
 - Adds 5 px-inset resize handles (edges + bottom corners) because Chromium
   swallows the outermost pixels of a frameless window; resizing is applied with
   `win.setBounds`.
 - Adds an 80 px drag strip over the macOS traffic-light zone (window move via
   `win.setPosition`, double-click toggles maximize).
+- Native Wayland: `setPosition`/`setBounds` only apply size, so the strip
+  becomes a `-webkit-app-region: drag` region (Chromium calls
+  `xdg_toplevel.move`) and only the `e`, `s` and `se` handles are installed —
+  the edges that grow correctly when the origin is fixed.
 - No effect on native-frame windows, the tray window, or the loading screen.
 
 ### `scripts/figma-native-stub.js`
@@ -187,6 +192,11 @@ a frameless app window (synchronous IPC query):
 ### `scripts/launcher-common.sh`
 - Display: XWayland by default on Wayland; native Wayland if
   `FIGMA_USE_WAYLAND=1` or no `DISPLAY`; `FIGMA_USE_X11=1` forces X11.
+- Auto-switch: `detect_display_backend` compares the X screen (`xdpyinfo`) with
+  `_NET_DESKTOP_GEOMETRY` (`xprop`). If the screen is smaller than the desktop
+  (Cutefish: 1920×1080 root, 3840×1080 desktop), X11 windows outside the screen
+  render but get no input, so it uses native Wayland unless `FIGMA_USE_X11=1`.
+  Costs ~5–7 ms (two short subprocesses) and only runs on Wayland sessions.
 - Renderer: `FIGMA_RENDERER=auto|hardware|software`; auto selects SwiftShader
   when an X11 display has no GLX.
 - Always adds `--no-sandbox` (required — Figma's preload calls
@@ -297,11 +307,12 @@ when tools are missing.
 - **Multi-monitor XWayland (Cutefish)**: the compositor can expose a 1920×1080
   X screen while compositing a 3840×1080 desktop. Windows moved to the other
   monitor still render but receive no pointer input (root "X" cursor). Measured
-  on the dev machine (eDP-1 at +0+0, HDMI-A-1 at −1920+0, `_NET_DESKTOP_GEOMETRY`
-  `3840,1080`): Figma's saved `x:1920` opened on the input-dead output. The
-  wrapper's bounds clamp keeps it reachable; native Wayland
-  (`FIGMA_USE_WAYLAND=1`) is unaffected. Do not "fix" this by moving windows
-  with `XMoveWindow` — the WM rejects it.
+  on the dev machine (eDP-1 primary at +0+0, HDMI-A-1 at −1920+0,
+  `_NET_DESKTOP_GEOMETRY` `3840,1080`, Figma saved `x:1920`). The launcher now
+  switches to native Wayland when the X screen is smaller than the desktop, and
+  the wrapper's bounds clamp keeps restored positions reachable. Do not "fix"
+  this by moving windows with `XMoveWindow` — the WM rejects it — and note that
+  `xrandr --fb` is rejected by Xwayland (screen size is compositor-owned).
 - **AppImage component id** is `io.github.nickvdp.figma-desktop-linux` (may
   differ from upstream owner naming) — changing it affects desktop file /
   update identity.

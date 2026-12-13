@@ -330,6 +330,28 @@ The spread across runs is large (local first paint 708–1102 ms; remote first
 paint ~1.7–2.3 s) and is dominated by network and machine load, so compare
 medians over several launches rather than single runs.
 
+## Display backend detection (2026-12-13)
+
+Some compositors expose an XWayland screen smaller than the desktop they
+composite. Measured on the dev machine (Cutefish): X root `1920x1080`,
+`_NET_DESKTOP_GEOMETRY` `3840,1080`, `_NET_WORKAREA` `1920,32,1920,979`. Windows
+on the larger region render but never receive pointer input (the cursor stays on
+the root "X"), and Xwayland rejects `xrandr --fb 3840x1080`, so the app cannot
+widen the screen itself.
+
+`detect_display_backend` now compares the two values with two short
+subprocesses (`xdpyinfo`, `xprop`) and selects native Wayland when the screen
+does not cover the desktop. Cost, 5 runs on the same machine:
+
+| Probe                        | Median |
+| ---------------------------- | ------ |
+| `xdpyinfo` + `xprop` (pair)  | ~5 ms  |
+
+It runs only on Wayland sessions, before Electron starts, and is a subset of the
+`FIGMA_RENDERER=auto` GLX probe it replaces in that path. `FIGMA_USE_X11=1`
+still forces XWayland. The wrapper's bounds clamp remains as a second line of
+defence for restorable positions that no longer land on a display.
+
 ## Negative results (do not repeat)
 
 - **Preconnect/warm-up for `www.figma.com`.** The remote shell spends ~580 ms

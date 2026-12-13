@@ -171,6 +171,10 @@ function sanitizeInitialBounds(options) {
 // FIGMA_TITLEBAR=native keeps the old behavior (native frame + WM buttons).
 const TITLEBAR_MODE = process.env.FIGMA_TITLEBAR === 'native' ? 'native' : 'macos';
 
+// Whether the window runs natively on Wayland (set when the electron module is
+// intercepted). Used to pick the drag/resize strategy in the preload.
+let NATIVE_WAYLAND = false;
+
 // Runtime-injected (not build-time) so a single build supports both modes and
 // the rules win over the static "hide caption buttons" CSS patched into
 // shell.html. All selectors are IDs/roles that have been stable across Figma
@@ -238,7 +242,7 @@ function applyTitlebarGesture(event, message) {
 	try {
 		if (message && message.phase === 'boot') {
 			if (process.env.FIGMA_DEBUG === '1') {
-				console.log(`[Frame Fix] titlebar preload active (shell=${!!message.shell})`);
+				console.log(`[Frame Fix] titlebar preload active (shell=${!!message.shell}, wayland=${NATIVE_WAYLAND})`);
 			}
 			return;
 		}
@@ -387,12 +391,27 @@ Module.prototype.require = function(id) {
 
 			// Window chrome for the frameless macOS-style title bar.
 			// scripts/titlebar-preload.js runs in every renderer of the default
-			// session; the query below tells it whether its window is frameless.
+			// session; the query below tells it whether its window is frameless
+			// and whether the window is running natively on Wayland.
 			try {
+				const nativeWayland = (() => {
+					if (process.platform !== 'linux') return false;
+					try {
+						const ozone = result.app.commandLine.getSwitchValue('ozone-platform');
+						if (ozone) return ozone === 'wayland';
+					} catch (_err) {
+						// Fall through to the environment check.
+					}
+					return !process.env.DISPLAY && !!process.env.WAYLAND_DISPLAY;
+				})();
 				result.ipcMain.on('figma-linux:titlebar-query', (event) => {
 					const win = OriginalBrowserWindow.fromWebContents(event.sender);
-					event.returnValue = !!(win && win.__figmaMacTitlebar);
+					event.returnValue = {
+						enabled: !!(win && win.__figmaMacTitlebar),
+						wayland: nativeWayland,
+					};
 				});
+				NATIVE_WAYLAND = nativeWayland;
 				result.ipcMain.on('figma-linux:titlebar', (event, message) => {
 					applyTitlebarGesture(event, message);
 				});

@@ -183,8 +183,8 @@ The launcher handles both X11 and Wayland:
 | Environment           | Behavior                                       |
 | --------------------- | ---------------------------------------------- |
 | **X11**               | Works out of the box                           |
-| **Wayland** (default) | Uses XWayland when available for compatibility |
-| **Wayland** (native)  | Opt-in, or automatic when `DISPLAY` is absent  |
+| **Wayland** (default) | Uses XWayland, unless its X screen is smaller than the desktop |
+| **Wayland** (native)  | Opt-in, automatic when `DISPLAY` is absent, or when XWayland cannot cover every monitor |
 
 ```bash
 # Force native Wayland mode
@@ -193,6 +193,15 @@ FIGMA_USE_WAYLAND=1 ./figma-desktop-*.AppImage
 # Force XWayland when both are available
 FIGMA_USE_X11=1 ./figma-desktop-*.AppImage
 ```
+
+Some compositors (Cutefish is one) expose an XWayland screen that is smaller
+than the desktop they composite — for example a 1920×1080 X screen while the
+desktop spans 3840×1080. Windows moved outside that screen keep rendering but
+never receive pointer input, and the pointer falls back to the root “X” cursor.
+The launcher compares the X screen size with `_NET_DESKTOP_GEOMETRY` at startup
+and, when the screen does not cover the desktop, runs Figma natively on Wayland
+instead. Every monitor then accepts input. `FIGMA_USE_X11=1` overrides this and
+keeps XWayland.
 
 ### Renderer selection
 
@@ -231,6 +240,11 @@ On startup the build also checks the window rectangle Figma saved in
 `~/.config/Figma/settings.json`. If it no longer lands on a connected display,
 the window is moved into the nearest work area, keeping its size, so the app
 never opens off-screen after a monitor change.
+
+In native Wayland mode the compositor owns window placement, so the 80 px
+traffic-light area is declared as a drag region (Chromium asks the compositor to
+move the window) and the resize handles cover the right, bottom and bottom-right
+edges — the sides that grow correctly when only the size can change.
 
 ## Extra Features
 
@@ -319,7 +333,7 @@ figma-desktop-linux/
 - **No eyedropper tool** — Requires native screen capture (`bindings.node`), which is stubbed.
 - **x86_64 only** — Figma's Windows installer is x86_64-only.
 - **Font preview endpoint is not implemented** — Fonts load through the built-in helper, but `/figma/font-preview` currently returns 404.
-- **Some compositors mishandle multi-monitor XWayland** — On Cutefish (and a few other compositors), the XWayland screen can cover only one monitor while the desktop spans both. Windows moved to the other monitor then render but stop receiving clicks and the pointer falls back to the root “X” cursor. This affects every X11/XWayland app, not just Figma. The startup bounds check keeps Figma usable, and `FIGMA_USE_WAYLAND=1` runs the app natively on Wayland, where every connected monitor accepts input.
+- **Some compositors hand X11 apps a smaller screen than the desktop** — On Cutefish (and a few others), the XWayland screen can cover only one monitor while the desktop spans both. X11 windows moved to the other monitor then render but stop receiving clicks, and the pointer falls back to the root “X” cursor. The launcher detects this (X screen smaller than `_NET_DESKTOP_GEOMETRY`) and starts Figma natively on Wayland, where every monitor accepts input; `FIGMA_USE_X11=1` forces XWayland. The startup bounds check also keeps restorable positions on a reachable display.
 
 ## License
 
