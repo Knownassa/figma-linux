@@ -1,11 +1,12 @@
 'use strict';
 
 // Restores the two things a frameless BrowserWindow loses on Linux
-// (FIGMA_TITLEBAR=macos, see scripts/frame-fix-wrapper.js):
+// (FIGMA_TITLEBAR=system|macos, see scripts/frame-fix-wrapper.js):
 //
 //   * 4 px resize strips on the window edges/corners (the window manager no
 //     longer draws its own resize borders);
-//   * a draggable strip in the macOS traffic-light area of the shell tab bar.
+//   * a draggable strip in the tab bar where the window controls live, because
+//     the controls themselves are no-drag.
 //
 // The preload is registered for the whole default session (see
 // registerPreloadScript()/setPreloads() in frame-fix-wrapper.js), so it runs in
@@ -24,6 +25,24 @@ let enabled = false;
 // -webkit-app-region:drag region (Chromium asks the compositor to move the
 // window) and only the edges that grow with setSize get resize handles.
 let wayland = false;
+// Gaps between the window controls, per side, as [start, end] pixel offsets
+// from the window edge. Only these gaps become drag strips: covering the whole
+// control area would swallow the controls' own clicks, because the strip is
+// appended to <html> and therefore stacks above the shell's DOM.
+let drag = { left: [], right: [] };
+
+function readSegments(value) {
+	if (!Array.isArray(value)) return [];
+	const segments = [];
+	for (const pair of value) {
+		if (!Array.isArray(pair) || pair.length < 2) continue;
+		const start = Number(pair[0]);
+		const end = Number(pair[1]);
+		if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
+		segments.push([Math.max(0, start), end]);
+	}
+	return segments;
+}
 try {
 	const reply = ipcRenderer.sendSync(QUERY);
 	if (reply === true) {
@@ -31,6 +50,12 @@ try {
 	} else if (reply && typeof reply === 'object') {
 		enabled = reply.enabled === true;
 		wayland = reply.wayland === true;
+		if (reply.controls && typeof reply.controls === 'object' && reply.controls.drag) {
+			drag = {
+				left: readSegments(reply.controls.drag.left),
+				right: readSegments(reply.controls.drag.right),
+			};
+		}
 	}
 } catch (_err) {
 	enabled = false;
@@ -136,16 +161,19 @@ if (enabled) {
 		document.documentElement.appendChild(layer);
 	}
 
-	function installDragStrip() {
-		// The 80 px macOS traffic-light zone. The buttons themselves are
-		// position:fixed above this strip, so only the empty space drags.
+	function installDragStrip(side, start, width) {
+		// One strip per gap in the caption-button zone (macOS traffic lights, or
+		// the desktop's own controls). The buttons keep their own clicks; the
+		// gaps move the window.
 		const strip = document.createElement('div');
-		strip.id = 'figma-linux-drag-strip';
+		strip.id = `figma-linux-drag-strip-${side}-${start}`;
+		strip.dataset.figmaDrag = side;
+		const edge = side === 'left' ? { left: `${start}px` } : { right: `${start}px` };
 		Object.assign(strip.style, {
 			position: 'fixed',
 			top: '0',
-			left: '0',
-			width: '80px',
+			...edge,
+			width: `${width}px`,
 			height: '38px',
 			zIndex: String(Number(Z) - 10),
 			// Wayland: Chromium turns the drag region into xdg_toplevel.move,
@@ -195,7 +223,10 @@ if (enabled) {
 	function boot() {
 		try {
 			installResizeHandles();
-			if (IS_SHELL) installDragStrip();
+			if (IS_SHELL) {
+				for (const [start, end] of drag.left) installDragStrip('left', start, end - start);
+				for (const [start, end] of drag.right) installDragStrip('right', start, end - start);
+			}
 		} catch (_err) {
 			// Never let window chrome break the app UI.
 		}

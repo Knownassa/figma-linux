@@ -159,21 +159,49 @@ function sanitizeInitialBounds(options) {
 	options.y = y;
 }
 
-// ---- macOS-style title bar (Goal 2) ----------------------------------------
+// ---- Desktop-matching title bar (Goal 2) -----------------------------------
 //
 // Figma ships the same shell UI on every platform; the 38 px tab bar renders
 // Windows caption buttons on `!darwin`. We run that shell on a frameless
-// window and restyle the *existing* buttons (stable IDs) as macOS traffic
-// lights, so the window looks like the real macOS client without touching
-// Figma's layout code. The window manager no longer draws decorations, so
-// scripts/titlebar-preload.js restores edge resizing and tab-bar dragging.
+// window and restyle the *existing* buttons (stable IDs) so the window has a
+// single title bar without touching Figma's layout code. The window manager no
+// longer draws decorations, so scripts/titlebar-preload.js restores edge
+// resizing and tab-bar dragging.
 //
-// FIGMA_TITLEBAR=native keeps the old behavior (native frame + WM buttons).
-const TITLEBAR_MODE = process.env.FIGMA_TITLEBAR === 'native' ? 'native' : 'macos';
+// Modes (FIGMA_TITLEBAR):
+//   system (default) - buttons look like the desktop's: order/side from GTK's
+//                      gtk-decoration-layout, theme-appropriate colours.
+//   macos            - macOS traffic lights, for a macOS-style desktop.
+//   native           - no custom chrome; the WM draws its own decorations.
+const TITLEBAR_ENV = process.env.FIGMA_TITLEBAR;
+const TITLEBAR_MODE = TITLEBAR_ENV === 'native' || TITLEBAR_ENV === 'macos' ? TITLEBAR_ENV : 'system';
+const CUSTOM_CHROME = TITLEBAR_MODE !== 'native';
 
 // Whether the window runs natively on Wayland (set when the electron module is
 // intercepted). Used to pick the drag/resize strategy in the preload.
 let NATIVE_WAYLAND = false;
+
+// Desktop window-control layout (system mode). The file pass is synchronous and
+// runs once at module load; GNOME keeps the key in dconf, so an async
+// `gsettings` fallback fills it in while shell.html loads (well before the CSS
+// is injected). Failures fall back to the Linux default (right-hand
+// minimize/maximize/close) instead of delaying startup.
+const titlebarLayout = (() => {
+	try {
+		return require('./titlebar-layout.js');
+	} catch (_err) {
+		return null;
+	}
+})();
+
+let desktopControls = null;
+if (titlebarLayout) {
+	try {
+		desktopControls = titlebarLayout.resolveControls({ useGsettings: false });
+	} catch (_err) {
+		desktopControls = null;
+	}
+}
 
 // Runtime-injected (not build-time) so a single build supports both modes and
 // the rules win over the static "hide caption buttons" CSS patched into
@@ -213,8 +241,96 @@ html.figma-linux-fullscreen div[role="tablist"]{padding-left:8px!important}
 `;
 
 let electronModule = null;
+const shellTitlebarContents = new Set();
 
-// Called on every shell.html dom-ready. Injects the traffic-light styling and
+// Geometry (in px) that the tab bar must reserve for the window controls. The
+// preload uses the same numbers for its drag strips, so the two never disagree.
+function controlGeometry() {
+	const empty = { left: 0, right: 0, drag: { left: [], right: [] } };
+	if (TITLEBAR_MODE === 'macos') {
+		// 12 px lights at x = 12/32/52 inside the 80 px traffic-light zone.
+		const drag = titlebarLayout
+			? titlebarLayout.dragSegments(
+					{ left: ['close', 'minimize', 'maximize'], right: [] },
+					{ button: 12, gap: 8, margin: 12, span: 80 }
+				)
+			: { left: [[0, 80]], right: [] };
+		return { left: 80, right: 0, drag };
+	}
+	if (!titlebarLayout) return empty;
+	try {
+		const controls = desktopControls || titlebarLayout.DEFAULT_CONTROLS;
+		return {
+			...titlebarLayout.reservedFor(controls),
+			drag: titlebarLayout.dragSegments(controls),
+		};
+	} catch (_err) {
+		return empty;
+	}
+}
+
+// The shell view is created with a fully transparent background
+// (setBackgroundColor("#00000000")), so once the native frame is gone the bar
+// shows whatever the compositor has behind the window. Paint the 38 px strip
+// with the shell's own toolbar colour from behind everything else; it never
+// intercepts input and leaves the content area untouched.
+function barBackgroundCss(dark) {
+	const fallback = dark ? '#2c2c2c' : '#ffffff';
+	return [
+		'html body::before{content:"";position:fixed;top:0;left:0;right:0;height:38px;',
+		`background-color:var(--color-bg-toolbar,${fallback});`,
+		'z-index:-1;pointer-events:none}',
+	].join('');
+}
+
+function shellTitlebarCss() {
+	const dark = electronModule && electronModule.nativeTheme
+		? electronModule.nativeTheme.shouldUseDarkColors !== false
+		: true;
+	if (TITLEBAR_MODE === 'macos') return `${barBackgroundCss(dark)}\n${MAC_TITLEBAR_CSS}`;
+	if (!titlebarLayout) return null;
+	const controls = desktopControls || titlebarLayout.DEFAULT_CONTROLS;
+	const controlCss = titlebarLayout.buildControlCss(controls, { dark }).css;
+	return `${barBackgroundCss(dark)}\n${controlCss}`;
+}
+
+// insertCSS returns a key; keep it so a theme change (or the async gsettings
+// pass) can replace the sheet instead of stacking another copy.
+function applyShellTitlebarCss(contents) {
+	const css = shellTitlebarCss();
+	if (!css) return;
+	let previous = null;
+	try {
+		previous = contents.__figmaTitlebarCssKey || null;
+	} catch (_err) {
+		return;
+	}
+	contents
+		.insertCSS(css)
+		.then((key) => {
+			contents.__figmaTitlebarCssKey = key;
+			if (previous) contents.removeInsertedCSS(previous).catch(() => {});
+		})
+		.catch(() => {
+			// Styling is cosmetic; never fail startup over it.
+		});
+}
+
+function refreshShellTitlebars() {
+	for (const contents of shellTitlebarContents) {
+		try {
+			if (contents.isDestroyed()) {
+				shellTitlebarContents.delete(contents);
+				continue;
+			}
+			applyShellTitlebarCss(contents);
+		} catch (_err) {
+			shellTitlebarContents.delete(contents);
+		}
+	}
+}
+
+// Called on every shell.html dom-ready. Injects the title-bar styling and
 // remembers the contents so focus/fullscreen changes can toggle its classes.
 function installShellTitlebar(contents) {
 	try {
@@ -222,12 +338,12 @@ function installShellTitlebar(contents) {
 		const url = contents.getURL();
 		if (!/\/shell\.html(?:[?#]|$)/.test(url)) return;
 		const win = electronModule.BrowserWindow.fromWebContents(contents);
-		if (!win || !win.__figmaMacTitlebar) return;
+		if (!win || !win.__figmaCustomChrome) return;
 		win.__figmaShellContents = contents;
-		contents.insertCSS(MAC_TITLEBAR_CSS).catch(() => {
-			// Styling is cosmetic; never fail startup over it.
-		});
-		console.log('[Frame Fix] macOS titlebar styling applied');
+		shellTitlebarContents.add(contents);
+		contents.once('destroyed', () => shellTitlebarContents.delete(contents));
+		applyShellTitlebarCss(contents);
+		console.log(`[Frame Fix] titlebar styling applied (${TITLEBAR_MODE})`);
 	} catch (_err) {
 		// Cosmetic only.
 	}
@@ -406,19 +522,39 @@ Module.prototype.require = function(id) {
 				})();
 				result.ipcMain.on('figma-linux:titlebar-query', (event) => {
 					const win = OriginalBrowserWindow.fromWebContents(event.sender);
+					const custom = !!(win && win.__figmaCustomChrome);
 					event.returnValue = {
-						enabled: !!(win && win.__figmaMacTitlebar),
+						enabled: custom,
 						wayland: nativeWayland,
+						controls: custom ? controlGeometry() : null,
 					};
 				});
 				NATIVE_WAYLAND = nativeWayland;
+
+				// GNOME stores the decoration layout in dconf only. Resolve it in
+				// the background (never blocking startup) and restyle the shell
+				// once it arrives.
+				if (TITLEBAR_MODE === 'system' && titlebarLayout && !desktopControls) {
+					titlebarLayout.resolveControlsAsync((resolved) => {
+						if (!resolved) return;
+						desktopControls = resolved;
+						refreshShellTitlebars();
+					});
+				}
+				// Follow live theme changes (GNOME's dark-style toggle, for
+				// example) instead of freezing the colours from launch.
+				try {
+					result.nativeTheme.on('updated', refreshShellTitlebars);
+				} catch (_err) {
+					// Cosmetic only.
+				}
 				result.ipcMain.on('figma-linux:titlebar', (event, message) => {
 					applyTitlebarGesture(event, message);
 				});
 			} catch (_err) {
 				// IPC is only needed for the custom title bar.
 			}
-			if (process.platform === 'linux' && TITLEBAR_MODE === 'macos') {
+			if (process.platform === 'linux' && CUSTOM_CHROME) {
 				const preloadFile = path.join(__dirname, 'titlebar-preload.js');
 				const applyPreload = () => {
 					try {
@@ -456,8 +592,8 @@ Module.prototype.require = function(id) {
 					// titleBarStyle (build.sh rewrites "hidden" to "default").
 					// Tray, loading-screen and preview windows never set it.
 					const wantsCustomChrome = !!options && options.titleBarStyle !== undefined;
-					const macTitlebar =
-						process.platform === 'linux' && TITLEBAR_MODE === 'macos' && wantsCustomChrome && !isTrayWindow;
+					const customChrome =
+						process.platform === 'linux' && CUSTOM_CHROME && wantsCustomChrome && !isTrayWindow;
 
 					if (isTrayWindow) {
 						console.log('[Frame Fix] Tray notification BrowserWindow detected');
@@ -469,9 +605,9 @@ Module.prototype.require = function(id) {
 						options = options || {};
 						const originalFrame = options.frame;
 						if (!isTrayWindow) sanitizeInitialBounds(options);
-						// macOS mode: frameless window, chrome drawn by the shell
+						// Custom modes: frameless window, chrome drawn by the shell
 						// plus titlebar-preload.js. Native mode: WM frame remains.
-						options.frame = !macTitlebar;
+						options.frame = !customChrome;
 						// Hide the menu bar by default (Alt key will toggle it)
 						options.autoHideMenuBar = true;
 						// Remove custom titlebar options
@@ -479,23 +615,23 @@ Module.prototype.require = function(id) {
 						delete options.titleBarOverlay;
 						console.log(
 							`[Frame Fix] Modified frame from ${originalFrame} to ${options.frame}` +
-								(macTitlebar ? ' (macOS titlebar)' : '')
+								(customChrome ? ` (custom titlebar: ${TITLEBAR_MODE})` : '')
 						);
 					}
 					super(options);
 					timingLog(isTrayWindow ? 'tray-window-created' : 'main-window-created');
 
 					if (process.platform === 'linux') {
-						this.__figmaMacTitlebar = macTitlebar;
+						this.__figmaCustomChrome = customChrome;
 
-						if (macTitlebar) {
-							// Traffic lights turn gray while the window is in the
-							// background, matching macOS. The shell contents may
-							// not exist until dom-ready of shell.html.
+						if (customChrome) {
+							// Controls dim while the window is in the background.
+							// The shell contents may not exist until dom-ready of
+							// shell.html.
 							this.on('focus', () => setShellClass(this.__figmaShellContents, 'figma-linux-inactive', false));
 							this.on('blur', () => setShellClass(this.__figmaShellContents, 'figma-linux-inactive', true));
-							// Fullscreen hides the traffic lights and the reserved
-							// left space, like the real macOS client.
+							// Fullscreen hides the controls and the reserved tab-bar
+							// space.
 							this.on('enter-full-screen', () =>
 								setShellClass(this.__figmaShellContents, 'figma-linux-fullscreen', true)
 							);

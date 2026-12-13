@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img src="assets/screenshot.png" alt="Figma Desktop for Linux with the macOS-style title bar" width="900" />
+  <img src="assets/screenshot.png" alt="Figma Desktop for Linux with a single title bar and desktop-native window controls" width="900" />
 </p>
 
 <p align="center">
@@ -32,7 +32,7 @@ This is a maintained fork of [IliyaBrook/figma-linux](https://github.com/IliyaBr
 
 | Change | What it does |
 | --- | --- |
-| **macOS-style title bar (default)** | The main window is frameless and the existing caption buttons are restyled as macOS traffic lights inside Figma's own 38 px tab bar, so there is no extra native title row. Drag and edge/corner resizing are restored by `scripts/titlebar-preload.js`. `FIGMA_TITLEBAR=native` restores window-manager decorations. |
+| **One title bar, desktop-native controls (default)** | The main window is frameless and the existing caption buttons are restyled inside Figma's own 38 px tab bar, so there is no extra native title row. Button order and side follow your desktop's GTK `gtk-decoration-layout`, and the palette follows the dark/light theme (hover circle, red close). Drag and edge/corner resizing are restored by `scripts/titlebar-preload.js`. `FIGMA_TITLEBAR=macos` gives the macOS traffic lights instead; `native` restores window-manager decorations. |
 | **Faster warm starts** | Font discovery is persisted and reused instead of re-running `fc-list` every launch, and the launcher no longer spawns `xdg-mime` when the `figma://` handler is already registered. Warm `getFonts()` dropped from 35–40 ms to 8–20 ms with zero scans; the URL-scheme check went from ~81 ms to ~5 ms. See [docs/performance.md](docs/performance.md). |
 | **Window-bounds safety net** | A window restored outside every connected display (monitor unplugged, layout changed, or a compositor whose X screen is smaller than its desktop) is clamped back into a reachable work area instead of opening where it cannot be clicked. |
 | **Tests and notes** | 99 automated tests across the build, launcher, and font pipeline, plus measured performance notes for every startup change. |
@@ -62,7 +62,7 @@ The build script performs a multi-stage pipeline:
 
 1. **Extract** — Downloads (or uses a local copy of) `FigmaSetup.exe`, unpacks the Squirrel/NuGet package to reach `app.asar`
 2. **Patch** — Applies Linux-specific fixes:
-   - Uses a frameless window with a macOS-style title bar (traffic lights in the tab bar); `FIGMA_TITLEBAR=native` restores window-manager frames
+   - Uses a frameless window with one title bar whose controls match the desktop; `FIGMA_TITLEBAR=macos|native` switches to traffic lights or window-manager frames
    - Stubs Windows/macOS native modules (`bindings.node`, `desktop_rust.node`) with JS equivalents
    - Spoofs the renderer User-Agent as Windows so Figma enables the desktop/local font flows
    - Starts a built-in Linux font helper and scans system/user font directories
@@ -224,16 +224,25 @@ a manual fallback for driver problems.
 
 ### Window chrome
 
-The default window chrome mimics the macOS client: a frameless window with the
-traffic-light buttons drawn inside Figma's 38 px tab bar, so there is no extra
-native title row. Window dragging and edge resizing are handled by the build.
-The tab-bar menu chevron is hidden to match macOS; the application menu is still
-installed and is shown by desktops that provide a global application menu
-(e.g. Cutefish's panel), and Figma's own in-app menu and keyboard shortcuts keep
-working.
+The window keeps a single 38 px title bar: the app window is frameless and
+Figma's own caption buttons are restyled inside its tab bar, so there is no
+extra native title row.
+
+By default the controls follow your desktop. Button order and side come from
+GTK's `gtk-decoration-layout` (for example `close,minimize,maximize:` puts them
+on the left, `:minimize,maximize,close` on the right), and the colours follow
+the dark/light theme — transparent at rest, a subtle hover circle, red close on
+hover, dimmed when the window is unfocused, hidden in fullscreen. Desktops that
+set no layout get right-hand minimize/maximize/close. Only the gaps between the
+buttons are used for window dragging, so the buttons stay clickable. Window
+dragging and edge resizing are handled by the build. The tab-bar menu chevron is
+hidden; the application menu is still installed and is shown by desktops that
+provide a global application menu (e.g. Cutefish's panel), and Figma's own
+in-app menu and keyboard shortcuts keep working.
 
 ```bash
-FIGMA_TITLEBAR=native ./figma-desktop-*.AppImage  # Window-manager frames + in-window menu chevron
+FIGMA_TITLEBAR=macos ./figma-desktop-*.AppImage  # macOS traffic lights instead
+FIGMA_TITLEBAR=native ./figma-desktop-*.AppImage # Window-manager frames + in-window menu chevron
 ```
 
 On startup the build also checks the window rectangle Figma saved in
@@ -241,9 +250,9 @@ On startup the build also checks the window rectangle Figma saved in
 the window is moved into the nearest work area, keeping its size, so the app
 never opens off-screen after a monitor change.
 
-In native Wayland mode the compositor owns window placement, so the 80 px
-traffic-light area is declared as a drag region (Chromium asks the compositor to
-move the window) and the resize handles cover the right, bottom and bottom-right
+In native Wayland mode the compositor owns window placement, so the drag gaps
+become `-webkit-app-region: drag` areas (Chromium asks the compositor to move
+the window) and the resize handles cover the right, bottom and bottom-right
 edges — the sides that grow correctly when only the size can change.
 
 ## Extra Features
@@ -305,7 +314,8 @@ figma-desktop-linux/
   figma-version-tool.sh             # Compare RELEASES vs FigmaSetup.exe versions
   scripts/
     frame-fix-wrapper.js            # BrowserWindow patches: chrome, bounds, UA, menus
-    titlebar-preload.js             # macOS title bar drag + edge/corner resize
+    titlebar-preload.js             # Title-bar drag gaps + edge/corner resize
+    titlebar-layout.js              # Desktop window-control layout + styling
     figma-native-stub.js            # JS stubs for Windows/macOS native modules
     font-enum/                      # Pure JS local/system font scanner + parser + cache
     launcher-common.sh              # Shared X11/Wayland detection logic
@@ -320,7 +330,7 @@ figma-desktop-linux/
 
 ### What Gets Patched
 
-- **Window shell** — frameless macOS-style chrome, hidden menu bar, Windows caption buttons restyled as traffic lights, stale content bounds fixed after Linux tiling/maximize events.
+- **Window shell** — frameless single-title-bar chrome, hidden menu bar, Windows caption buttons restyled to match the desktop's own controls, stale content bounds fixed after Linux tiling/maximize events.
 - **Native modules** — redirects `bindings.node` and `desktop_rust.node` imports to `figma-native-stub.js`, including the `bindings_worker.js` utility process used for font enumeration.
 - **Local fonts** — starts a built-in localhost helper at `127.0.0.1:44950` with `/figma/version`, `/figma/font-files`, and `/figma/font-file`, backed by the pure JS scanner in `scripts/font-enum/`.
 - **Linux argument handling** — rewrites `handleCommandLineArgs` so `figma://` URLs and file paths are found even when Electron inserts Linux launcher flags before the app path.

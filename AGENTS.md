@@ -64,7 +64,8 @@ figma-version-tool.sh        Compare RELEASES manifest vs actual installer
 scripts/
   figma-version-common.sh    Shared version discovery + safe download helpers
   frame-fix-wrapper.js       Runtime Electron patch (frames, UA, menu, bounds)
-  titlebar-preload.js        Frameless-window drag/resize helpers (macOS mode)
+  titlebar-preload.js        Frameless-window drag/resize helpers
+  titlebar-layout.js         Desktop window-control layout + styling (system mode)
   figma-native-stub.js       JS stubs for native addons + localhost font helper
   font-enum/                 Pure-JS font scanner/parser (TTF/OTF/TTC)
   launcher-common.sh         Shared X11/Wayland/renderer launcher logic
@@ -130,10 +131,10 @@ Build output (never commit): `build/`, `*.AppImage`, `*.deb`, `*.rpm`,
 ### `scripts/frame-fix-wrapper.js`
 Intercepts `Module.prototype.require('electron')` and returns a `Proxy`:
 
-- `BrowserWindow` subclass: `FIGMA_TITLEBAR=macos` (default) creates the main and
-  detached windows frameless (detected by `titleBarStyle` in the original
-  options) and keeps `autoHideMenuBar:true`; `native` forces `frame:true` and
-  deletes custom titlebar options.
+- `BrowserWindow` subclass: `FIGMA_TITLEBAR=system` (default) and `macos` create
+  the main and detached windows frameless (detected by `titleBarStyle` in the
+  original options) and keep `autoHideMenuBar:true`; `native` forces
+  `frame:true` and deletes custom titlebar options.
 - Spoofs a **Windows User-Agent** on web contents (enables desktop/local-font
   flows).
 - Clamps restored window bounds that no longer land on any display (monitor
@@ -145,9 +146,34 @@ Intercepts `Module.prototype.require('electron')` and returns a `Proxy`:
   layout caches after tiling/maximize; re-emits `resize`; calibrates frame
   overhead.
 - Intercepts `Menu.setApplicationMenu` to keep the bar hidden.
-- In macOS mode, injects the traffic-light CSS into `shell.html` on `dom-ready`,
-  registers `scripts/titlebar-preload.js` for the default session, and handles
-  the preload's window move/resize/maximize IPC.
+- In both custom modes, injects the title-bar CSS into `shell.html` on
+  `dom-ready`, registers `scripts/titlebar-preload.js` for the default session,
+  and handles the preload's window move/resize/maximize IPC. `system` mode builds
+  the stylesheet from `scripts/titlebar-layout.js`; `macos` uses the traffic
+  lights. The sheet is re-inserted when `nativeTheme` reports a theme change.
+  Both modes prepend `barBackgroundCss()`: the shell view is created with a
+  transparent background (`setBackgroundColor("#00000000")`), so a frameless
+  window needs an opaque `--color-bg-toolbar` strip (`body::before`, 38 px,
+  `z-index:-1`, no pointer events) behind the tab bar.
+
+### `scripts/titlebar-layout.js`
+Pure helpers for `FIGMA_TITLEBAR=system`, required by the wrapper and copied
+next to it in `app.asar` by `build.sh`:
+
+- `parseDecorationLayout` — GTK `gtk-decoration-layout` semantics: the first
+  entry is the leftmost button on either side, `menu`/`appmenu`/`icon`/
+  `spacer` are ignored, duplicates dropped, no colon means all-left.
+  `layoutFromFiles` reads `gtk-{2,3,4}.0` settings first (no subprocess);
+  `resolveControlsAsync` asks `gsettings` in the background only when the files
+  do not set the key (GNOME keeps it in dconf).
+- `buildControlCss` — desktop-style controls: transparent at rest, 16 px glyphs
+  recoloured via `svg *` because Figma hard-codes `fill="#000"`, hover circle,
+  red close hover, dimmed when unfocused, hidden in fullscreen, tab list padded
+  only on the sides that carry buttons.
+- `dragSegments` — the gaps between controls, returned as `[start, end]` pixel
+  offsets. The preload turns each gap into a drag strip; covering the whole
+  caption zone would swallow the controls' clicks, because the strips are
+  appended to `<html>` and stack above the shell DOM.
 
 ### `scripts/titlebar-preload.js`
 Registered session-wide but inert unless the main process confirms the window is
@@ -157,8 +183,10 @@ window is native Wayland):
 - Adds 5 px-inset resize handles (edges + bottom corners) because Chromium
   swallows the outermost pixels of a frameless window; resizing is applied with
   `win.setBounds`.
-- Adds an 80 px drag strip over the macOS traffic-light zone (window move via
-  `win.setPosition`, double-click toggles maximize).
+- Adds drag strips only in the gaps around the window controls (the 80 px
+  traffic-light zone in macOS mode, or the desktop's own control slots in
+  system mode), so the buttons themselves keep receiving clicks. Window move via
+  `win.setPosition`, double-click toggles maximize.
 - Native Wayland: `setPosition`/`setBounds` only apply size, so the strip
   becomes a `-webkit-app-region: drag` region (Chromium calls
   `xdg_toplevel.move`) and only the `e`, `s` and `se` handles are installed —
@@ -216,7 +244,7 @@ window is native Wayland):
 | `FIGMA_USE_WAYLAND=1` | Force native Wayland |
 | `FIGMA_USE_X11=1` | Force X11/XWayland even if Wayland opt-in |
 | `FIGMA_RENDERER=auto\|hardware\|software` | Graphics mode selection |
-| `FIGMA_TITLEBAR=macos\|native` | Window chrome: `macos` (default) = frameless window with traffic lights in the tab bar; `native` = window-manager decorations and hidden Figma caption buttons |
+| `FIGMA_TITLEBAR=system\|macos\|native` | Window chrome: `system` (default) = frameless window whose controls match the desktop (order/side from GTK `gtk-decoration-layout`, colours from the dark/light theme); `macos` = traffic lights in the tab bar; `native` = window-manager decorations and hidden Figma caption buttons |
 | `FIGMA_ELECTRON_VERSION` | Override detected Electron version |
 | `FIGMA_ASAR_VERSION` | Override `@electron/asar` version (default 4.2.0) |
 | `FIGMA_FONT_CACHE_FILE` | Override persistent font-metadata cache path |
@@ -407,26 +435,33 @@ Objective: make the Linux build look and behave like the official desktop
 client (Windows/macOS), not a compromised approximation.
 
 Current state / candidates:
-- **Done: macOS-style title bar is the default** (`FIGMA_TITLEBAR=macos`). The
-  main and detached windows are created frameless; the pre-existing caption
-  button IDs (`#__CLOSE_CAPTION_BUTTON__`, `#__MINIMIZE_CAPTION_BUTTON__`,
-  `#__MAXIMIZE_CAPTION_BUTTON__`) are restyled at runtime as 12 px macOS traffic
-  lights in the left 80 px of Figma's own 38 px tab bar, and the menu chevron is
-  hidden. `div[role="tablist"]` gets 80 px left padding, structural/ID selectors
-  only (no hashed class names). Traffic lights gray out when the window loses
-  focus and hide in fullscreen. `scripts/titlebar-preload.js` restores window
-  drag (80 px strip) and edge/corner resizing (5 px-inset handles backed by
-  `win.setBounds`), because a frameless window no longer gets WM borders.
-  Verified on X11: drag, side resize, corner resize; shell capture matches the
-  macOS reference (traffic lights, home, tabs, `+`, no menu button). The
-  in-window menu chevron is hidden; the application menu is still installed
-  (visible in desktops with a global app menu, e.g. the Cutefish panel) and
-  keyboard shortcuts are unaffected.
+- **Done: one title bar whose controls match the desktop**
+  (`FIGMA_TITLEBAR=system`, default). The main and detached windows are created
+  frameless; the pre-existing caption button IDs
+  (`#__CLOSE_CAPTION_BUTTON__`, `#__MINIMIZE_CAPTION_BUTTON__`,
+  `#__MAXIMIZE_CAPTION_BUTTON__`) are restyled at runtime inside Figma's own
+  38 px tab bar, and the menu chevron is hidden. The layout comes from GTK's
+  `gtk-decoration-layout` (order and side; on the dev machine
+  `close,minimize,maximize:` = left) and the palette from `nativeTheme`
+  (dark/light): 24 px hit targets, 16 px glyphs recoloured through `svg *`
+  because Figma hard-codes `fill="#000"`, hover circle, red close on hover,
+  dimmed when unfocused, hidden in fullscreen. Only the sides that carry
+  buttons get tab-list padding, and only the gaps between buttons become drag
+  strips, so the controls stay clickable. The sheet is re-inserted when the
+  theme changes and when the asynchronous `gsettings` lookup lands. Structural/
+  ID selectors only (no hashed class names).
+  `FIGMA_TITLEBAR=macos` keeps the macOS traffic lights (12 px dots in the left
+  80 px) for macOS-themed desktops.
 - `FIGMA_TITLEBAR=native` keeps the old native-frame layout as a fallback.
+- Verified on X11 (nested server): desktop-style controls on the left and right,
+  dark/light palettes, close button closes, gap drag moves the window, macOS
+  mode still drags from its gap and keeps its dots. Rendered harness captures
+  match Adwaita's window controls.
 - The launcher still passes `--disable-features=CustomTitlebar` (Figma's own
   custom titlebar stays disabled; we reuse its caption buttons).
-- Open: mirror the macOS hover glyphs/positioning on other GTK themes, verify
-  Wayland-native decorations, and check duplicate-tab/new-window parity.
+- Open: verify Wayland-native decorations, check duplicate-tab/new-window
+  parity, and respect desktops that set no decoration layout (falls back to
+  right-hand minimize/maximize/close).
 - Tray notification window uses fragile class-name CSS/JS hacks
   (`desktop_dropdown_container--*`, `scroll_container--*`). Make styling
   robust and version-tolerant; prefer structural selectors over hashed names.
@@ -436,6 +471,7 @@ Current state / candidates:
 - Wayland: `WaylandWindowDecorations`, server-side vs client-side decorations.
 
 Files: `scripts/frame-fix-wrapper.js`, `scripts/titlebar-preload.js`,
+`scripts/titlebar-layout.js`,
 `build.sh` (frame/menu/shell patches), `scripts/launcher-common.sh`,
 `shell.html` injection in `patch_app_asar`.
 

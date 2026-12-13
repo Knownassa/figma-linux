@@ -713,6 +713,7 @@ patch_app_asar() {
 
 	cp "$project_root/scripts/frame-fix-wrapper.js" app.asar.contents/frame-fix-wrapper.js || exit 1
 	cp "$project_root/scripts/titlebar-preload.js" app.asar.contents/titlebar-preload.js || exit 1
+	cp "$project_root/scripts/titlebar-layout.js" app.asar.contents/titlebar-layout.js || exit 1
 
 	cat > app.asar.contents/frame-fix-entry.js << EOFENTRY
 // Load frame fix first
