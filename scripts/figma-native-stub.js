@@ -21,6 +21,22 @@ const FONT_AGENT_DISABLED = process.env.FIGMA_FONT_AGENT_DISABLED === '1';
 const BUILTIN_FONT_AGENT_DISABLED = process.env.FIGMA_BUILTIN_FONT_AGENT_DISABLED === '1';
 const FONTS_CACHE_TTL_MS = 60_000;
 
+// Startup timing markers (Goal 1). Gated by FIGMA_TIMING=1 or FIGMA_DEBUG=1.
+const STUB_TIMING_ENABLED = process.env.FIGMA_TIMING === '1' || process.env.FIGMA_DEBUG === '1';
+function timed(label, fn) {
+	if (!STUB_TIMING_ENABLED) return fn();
+	const start = Date.now();
+	try {
+		return fn();
+	} finally {
+		try {
+			console.log(`[timing] ${label} duration_ms=${Date.now() - start}`);
+		} catch (_err) {
+			// Logging must never break the call.
+		}
+	}
+}
+
 let cachedAgentFontsJson = null;
 let cachedAgentFontsTimestamp = 0;
 let fetchInProgress = false;
@@ -103,10 +119,14 @@ function serveKnownFontFile(reqUrl, res) {
 		return;
 	}
 
-	// Refresh the cache, then only serve files that the scanner identified as
-	// fonts. This keeps the local helper from becoming an arbitrary file server.
+	// Only serve files the scanner identified as fonts. This keeps the local
+	// helper from becoming an arbitrary file server.
+	//
+	// The /figma/font-files endpoint (and desktop_rust.getFonts) normally warms
+	// the cache during startup, so avoid forcing a discovery/stat pass for every
+	// font-file request: refresh only when the requested path is not yet known.
 	try {
-		fontEnum.getFonts();
+		if (!fontEnum.hasKnownFontFile(filePath)) fontEnum.getFonts();
 	} catch (_err) {
 		sendAgentJson(res, 500, JSON.stringify({ error: 'font scan failed' }));
 		return;
@@ -158,7 +178,7 @@ function startBuiltInFontAgent() {
 		if (reqUrl.pathname === '/figma/version') {
 			sendAgentJson(res, 200, JSON.stringify({ package: 'figma-agent-linux', version: 1 }));
 		} else if (reqUrl.pathname === '/figma/font-files') {
-			sendAgentJson(res, 200, fontEnum.getFontFilesPayload());
+			sendAgentJson(res, 200, timed('fonts.fontFilesPayload', () => fontEnum.getFontFilesPayload()));
 		} else if (reqUrl.pathname === '/figma/font-file') {
 			serveKnownFontFile(reqUrl, res);
 		} else if (reqUrl.pathname === '/figma/font-preview') {
@@ -273,11 +293,120 @@ try {
 	};
 }
 
+// Prewarming is optional; a failure here must not disable font enumeration.
+let startFontPrewarm = null;
+try {
+	({ startFontPrewarm } = require('./font-enum/prewarm'));
+} catch (_e) {
+	startFontPrewarm = null;
+}
+
+// In `auto` mode the worker must not race the synchronous scan that Figma's
+// first font request triggers. A cold launch trace showed both scanning the
+// same 397 faces (sync 74-227 ms, worker 265-359 ms) on 6/6 runs: background
+// CPU burned for a cache the main thread had just written. Waiting 1.5 s lets
+// that request land first; `startFontPrewarm()` re-checks the cache file and
+// skips the worker when it is no longer empty. Forced (`1`) runs keep the old
+// immediate behaviour, and `off` returns instantly.
+function prewarmDelayMs() {
+	const raw = String(process.env.FIGMA_FONT_PREWARM || 'auto').trim().toLowerCase();
+	if (raw === '1' || raw === 'true' || raw === 'on' || raw === 'yes') return 0;
+	if (raw === '0' || raw === 'false' || raw === 'off' || raw === 'no') return 0;
+	return 1500;
+}
+
+// Only the Electron main process (or plain Node) should spawn the prewarm
+// worker; utility/renderer processes must not duplicate the scan.
+function maybeStartFontPrewarm() {
+	if (!startFontPrewarm) return;
+	const type = process.type;
+	if (type && type !== 'browser') return;
+	try {
+		const started = Date.now();
+		const handle = startFontPrewarm();
+		if (!handle && STUB_TIMING_ENABLED) {
+			console.log('[timing] font-prewarm skipped');
+		}
+		if (handle && STUB_TIMING_ENABLED) {
+			handle.promise.then((result) => {
+				try {
+					console.log(`[timing] font-prewarm ok=${Boolean(result && result.ok)} duration_ms=${Date.now() - started}`);
+				} catch (_err) {
+					// Ignore logging failures.
+				}
+			});
+		}
+	} catch (_err) {
+		// Best effort: the synchronous scanner is the fallback.
+	}
+}
+
+// Prewarming while the UI is still loading contends with the renderers.
+// Measured on the packaged AppImage (10 interleaved pairs, cold cache): the
+// worker saved ~115 ms on the first `getFonts()` but cost ~290 ms of
+// time-to-first-content. Start it only after the first content has loaded (or
+// 4 s, whichever comes first), so startup is never behind the worker, plus a
+// short grace period in `auto` mode so it cannot duplicate the synchronous
+// scan (see `prewarmDelayMs`). It still runs when the app has not asked for
+// fonts yet, without competing with startup.
+function scheduleFontPrewarm() {
+	if (!startFontPrewarm) return;
+	const type = process.type;
+	if (type && type !== 'browser') return;
+	let app = null;
+	try {
+		app = require('electron').app;
+	} catch (_err) {
+		app = null;
+	}
+	if (!app || typeof app.whenReady !== 'function') {
+		// Plain Node (benchmarks/tests): one tick later, as before.
+		setImmediate(maybeStartFontPrewarm);
+		return;
+	}
+	app.whenReady().then(() => {
+		let started = false;
+		const start = () => {
+			if (started) return;
+			started = true;
+			try {
+				app.removeListener('web-contents-created', onContents);
+			} catch (_err) {
+				// Removing an absent listener is not an error worth reporting.
+			}
+			const delay = prewarmDelayMs();
+			if (delay <= 0) {
+				setImmediate(maybeStartFontPrewarm);
+				return;
+			}
+			setTimeout(maybeStartFontPrewarm, delay).unref();
+		};
+		function onContents(_event, contents) {
+			try {
+				contents.once('did-finish-load', start);
+			} catch (_err) {
+				// Timing hooks are best effort.
+			}
+		}
+		try {
+			app.on('web-contents-created', onContents);
+		} catch (_err) {
+			// Fall through to the timeout below.
+		}
+		// Hidden/never-loading windows must not disable prewarming forever.
+		setTimeout(start, 4000).unref();
+	});
+}
+
 fetchAgentFontsInBackground();
 startBuiltInFontAgent();
+scheduleFontPrewarm();
 
 module.exports.desktop_rust = {
-	getFonts: () => getFontsFromExternalAgent() || fontEnum.getFonts(),
-	getFontsModifiedAt: () => fontEnum.getFontsModifiedAt(),
-	getModifiedFonts: () => fontEnum.getModifiedFonts(),
+	getFonts: () => timed('fonts.getFonts',
+		() => getFontsFromExternalAgent() || fontEnum.getFonts()),
+	getFontsModifiedAt: () => timed('fonts.getFontsModifiedAt',
+		() => fontEnum.getFontsModifiedAt()),
+	getModifiedFonts: () => timed('fonts.getModifiedFonts',
+		() => fontEnum.getModifiedFonts()),
 };

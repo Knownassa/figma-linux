@@ -1,6 +1,8 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const launcher = path.resolve(__dirname, '../launcher-common.sh');
 
@@ -77,4 +79,63 @@ test('software override works without probe tools, including native Wayland', ()
 
 test('invalid renderer is rejected instead of silently changing rendering', () => {
   assert.throws(() => launchArgs({ env: { FIGMA_RENDERER: 'typo' } }), /Invalid FIGMA_RENDERER/);
+});
+
+// register_url_scheme() runs before Electron starts, so it must not spawn
+// xdg-mime (~80 ms) when the per-user default already points at our desktop
+// entry. The stub records every invocation in a marker file.
+function registerUrlScheme({ mimeapps, desktopId = 'figma-desktop.desktop' } = {}) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'figma-mime-'));
+  const bin = path.join(home, 'bin');
+  const configHome = path.join(home, 'config');
+  const marker = path.join(home, 'xdg-mime-called');
+  fs.mkdirSync(bin, { recursive: true });
+  fs.mkdirSync(configHome, { recursive: true });
+  fs.writeFileSync(path.join(bin, 'xdg-mime'),
+    `#!/bin/sh\nprintf '%s\\n' "$*" >> "${marker}"\n`, { mode: 0o755 });
+  if (mimeapps !== undefined) fs.writeFileSync(path.join(configHome, 'mimeapps.list'), mimeapps);
+  try {
+    execFileSync('bash', ['-c',
+      `source "$1"; register_url_scheme "$2"`, 'test', launcher, desktopId], {
+      encoding: 'utf8',
+      env: { ...process.env, HOME: home, XDG_CONFIG_HOME: configHome,
+        PATH: `${bin}:${process.env.PATH}` },
+    });
+    return fs.existsSync(marker) ? fs.readFileSync(marker, 'utf8') : '';
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+}
+
+test('url scheme registration skips xdg-mime when the default is already ours', () => {
+  const calls = registerUrlScheme({
+    mimeapps: '[Default Applications]\nx-scheme-handler/figma=figma-desktop.desktop\n',
+  });
+  assert.equal(calls, '', 'an already registered handler must not spawn xdg-mime');
+});
+
+test('url scheme registration accepts our entry first in a semicolon list', () => {
+  const calls = registerUrlScheme({
+    mimeapps: '[Default Applications]\nx-scheme-handler/figma=figma-desktop.desktop;browser.desktop;\n',
+  });
+  assert.equal(calls, '');
+});
+
+test('url scheme registration restores our handler when another app owns it', () => {
+  const calls = registerUrlScheme({
+    mimeapps: '[Default Applications]\nx-scheme-handler/figma=browser.desktop\n',
+  });
+  assert.equal(calls, 'default figma-desktop.desktop x-scheme-handler/figma\n');
+});
+
+test('url scheme registration ignores associations outside [Default Applications]', () => {
+  const calls = registerUrlScheme({
+    mimeapps: '[Default Applications]\n[Added Associations]\nx-scheme-handler/figma=figma-desktop.desktop\n',
+  });
+  assert.equal(calls, 'default figma-desktop.desktop x-scheme-handler/figma\n');
+});
+
+test('url scheme registration registers when no mimeapps.list exists', () => {
+  const calls = registerUrlScheme();
+  assert.equal(calls, 'default figma-desktop.desktop x-scheme-handler/figma\n');
 });

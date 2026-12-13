@@ -7,12 +7,22 @@ setup_logging() {
 	log_dir="${XDG_CACHE_HOME:-$HOME/.cache}/figma-desktop-linux"
 	mkdir -p "$log_dir" || return 1
 	log_file="$log_dir/launcher.log"
+	log_timing 'launcher-start'
 }
 
 # Log a message to the log file
 # Usage: log_message "message"
 log_message() {
 	echo "$1" >> "$log_file"
+}
+
+# Emit a startup timing marker (Goal 1 instrumentation).
+# Enabled by FIGMA_TIMING=1 or FIGMA_DEBUG=1; markers include an epoch-ms stamp
+# so they can be correlated with the in-app [timing] lines in launcher.log.
+# Usage: log_timing "label"
+log_timing() {
+	[[ ${FIGMA_TIMING:-} == '1' || ${FIGMA_DEBUG:-} == '1' ]] || return 0
+	log_message "[timing] $1 epoch_ms=$(date +%s%3N)"
 }
 
 # Detect display backend (Wayland vs X11)
@@ -128,5 +138,27 @@ setup_electron_env() {
 register_url_scheme() {
 	local desktop_id="${1:-figma-desktop.desktop}"
 	command -v xdg-mime > /dev/null 2>&1 || return 0
+
+	# xdg-mime starts a full interpreter (~80 ms here) and runs on the startup
+	# critical path, before Electron. Re-writing a default that is already set
+	# only delays the first paint, so check the user's small mimeapps.list
+	# first and call xdg-mime only when the association is missing or points
+	# elsewhere. A different default is still overwritten, exactly as before.
+	local config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
+	local mimeapps="$config_home/mimeapps.list"
+	if [[ -f $mimeapps ]] && awk -v id="$desktop_id" '
+		/^\[/ { in_defaults = ($0 == "[Default Applications]"); next }
+		in_defaults && /^x-scheme-handler\/figma=/ {
+			value = substr($0, length("x-scheme-handler/figma=") + 1)
+			split(value, entries, ";")
+			first = entries[1]
+			gsub(/^[ \t]+|[ \t]+$/, "", first)
+			if (first == id) { found = 1; exit }
+		}
+		END { exit found ? 0 : 1 }
+	' "$mimeapps"; then
+		return 0
+	fi
+
 	xdg-mime default "$desktop_id" x-scheme-handler/figma > /dev/null 2>&1 || true
 }

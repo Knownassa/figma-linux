@@ -55,7 +55,7 @@ The build script performs a multi-stage pipeline:
 
 1. **Extract** — Downloads (or uses a local copy of) `FigmaSetup.exe`, unpacks the Squirrel/NuGet package to reach `app.asar`
 2. **Patch** — Applies Linux-specific fixes:
-   - Enables native window frames (Figma ships with `frame:false` for custom titlebar)
+   - Uses a frameless window with a macOS-style title bar (traffic lights in the tab bar); `FIGMA_TITLEBAR=native` restores window-manager frames
    - Stubs Windows/macOS native modules (`bindings.node`, `desktop_rust.node`) with JS equivalents
    - Spoofs the renderer User-Agent as Windows so Figma enables the desktop/local font flows
    - Starts a built-in Linux font helper and scans system/user font directories
@@ -215,6 +215,20 @@ a manual fallback for driver problems. Native Wayland remains opt-in through
 `FIGMA_USE_WAYLAND=1`, and is selected automatically when a Wayland display exists
 without an X11 `DISPLAY`. `FIGMA_USE_X11=1` explicitly prefers XWayland when both
 backends are available.
+
+### Window chrome
+
+The default window chrome mimics the macOS client: a frameless window with the
+traffic-light buttons drawn inside Figma's 38 px tab bar, so there is no extra
+native title row. Window dragging and edge resizing are handled by the build.
+The tab-bar menu chevron is hidden to match macOS; the application menu is still
+installed and is shown by desktops that provide a global application menu
+(e.g. Cutefish's panel), and Figma's own in-app menu and keyboard shortcuts keep
+working.
+
+```bash
+FIGMA_TITLEBAR=native ./figma-desktop-*.AppImage  # Window-manager frames + in-window menu chevron
+```
 
 ## Extra Features
 

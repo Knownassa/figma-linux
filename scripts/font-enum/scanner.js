@@ -107,13 +107,15 @@ function findFontFiles(options) {
 	return manualScan(defaultDirectories());
 }
 
-// Stat each path; returns map path -> mtimeMs (skips missing files).
-function statMTimes(paths) {
+// Stat each path; returns map path -> { mtimeMs, size } (skips missing files).
+// Size is part of the persistent-cache key so filesystems with coarse mtime
+// resolution (or same-mtime replacements) still invalidate correctly.
+function statFontFiles(paths) {
 	const result = new Map();
 	for (const p of paths) {
 		try {
 			const st = fs.statSync(p);
-			result.set(p, st.mtimeMs);
+			result.set(p, { mtimeMs: st.mtimeMs, size: st.size });
 		} catch {
 			// missing or unreadable; skip
 		}
@@ -121,9 +123,19 @@ function statMTimes(paths) {
 	return result;
 }
 
+// Stat each path; returns map path -> mtimeMs (skips missing files).
+function statMTimes(paths) {
+	const result = new Map();
+	for (const [p, info] of statFontFiles(paths)) {
+		result.set(p, info.mtimeMs);
+	}
+	return result;
+}
+
 module.exports = {
 	findFontFiles,
 	statMTimes,
+	statFontFiles,
 	defaultDirectories,
 	FONT_EXT,
 };

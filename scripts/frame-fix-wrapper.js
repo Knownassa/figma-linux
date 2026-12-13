@@ -1,8 +1,86 @@
 // Inject frame fix before main app loads
 const Module = require('module');
+const path = require('path');
 const originalRequire = Module.prototype.require;
 
+// Startup timing markers (Goal 1). Gated by FIGMA_TIMING=1 or FIGMA_DEBUG=1;
+// the launcher redirects stdout to ~/.cache/figma-desktop-linux/launcher.log,
+// so these lines can be correlated with the launcher's [timing] markers.
+const TIMING_ENABLED = process.env.FIGMA_TIMING === '1' || process.env.FIGMA_DEBUG === '1';
+const TIMING_START = Date.now();
+function timingLog(label) {
+	if (!TIMING_ENABLED) return;
+	try {
+		const now = Date.now();
+		console.log(`[timing] ${label} epoch_ms=${now} offset_ms=${now - TIMING_START}`);
+	} catch (_err) {
+		// Logging must never break startup.
+	}
+}
+
+// Real paint and navigation timestamps, read from the renderer.
+// `performance.timeOrigin` shares the wall clock with Date.now(), so renderer
+// timings can be turned into epoch-ms values comparable with the launcher's
+// [timing] markers. Paint entries only exist once the page has actually
+// painted, which can be after did-finish-load (hidden windows), so poll a few
+// times. Measurement only: every failure is ignored.
+function logRendererTimings(contents, kind) {
+	if (!TIMING_ENABLED || !contents) return;
+	let logged = false;
+	const query = () => {
+		if (logged) return;
+		try {
+			if (typeof contents.isDestroyed === 'function' && contents.isDestroyed()) return;
+			contents.executeJavaScript(
+				'JSON.stringify({o: performance.timeOrigin, p: performance.getEntriesByType("paint").map(function (e) { return [e.name, e.startTime]; }), n: (function () { var e = performance.getEntriesByType("navigation")[0]; return e ? {fs: e.fetchStart, rq: e.requestStart, rs: e.responseStart, re: e.responseEnd, dc: e.domContentLoadedEventStart, dce: e.domContentLoadedEventEnd, le: e.loadEventEnd} : null; })()})',
+				true
+			).then(
+				(raw) => {
+					if (logged) return;
+					let data;
+					try {
+						data = JSON.parse(raw);
+					} catch (_err) {
+						return;
+					}
+					if (!data || !Number.isFinite(data.o) || !Array.isArray(data.p) || data.p.length === 0) return;
+					logged = true;
+					for (const entry of data.p) {
+						if (!Array.isArray(entry) || typeof entry[0] !== 'string' || !Number.isFinite(entry[1])) continue;
+						const epoch = Math.round(data.o + entry[1]);
+						console.log(`[timing] paint(${entry[0]})(${kind}) epoch_ms=${epoch} offset_ms=${epoch - TIMING_START}`);
+					}
+					const nav = data.n;
+					if (nav && Number.isFinite(nav.rq) && Number.isFinite(nav.rs)) {
+						// requestStart -> responseStart is the network wait; the rest
+						// is renderer parse/execute work. Offsets share launcher-start.
+						const rel = (v) => (Number.isFinite(v) ? `${Math.round(data.o + v - TIMING_START)}` : '?');
+						const ttfb = Number.isFinite(nav.rs) && Number.isFinite(nav.rq) ? Math.round(nav.rs - nav.rq) : NaN;
+						const response = Number.isFinite(nav.re) && Number.isFinite(nav.rs) ? Math.round(nav.re - nav.rs) : NaN;
+						console.log(
+							`[timing] nav(${kind}) request_offset_ms=${rel(nav.rq)} response_offset_ms=${rel(nav.rs)} ` +
+							`dcl_offset_ms=${rel(nav.dce)} load_offset_ms=${rel(nav.le)} ` +
+							`ttfb_ms=${Number.isFinite(ttfb) ? ttfb : '?'} response_ms=${Number.isFinite(response) ? response : '?'}`
+						);
+					}
+				},
+				() => {
+					// Contents destroyed or navigation blocked the query.
+				}
+			);
+		} catch (_err) {
+			// Renderer timing is best effort.
+		}
+	};
+	query();
+	for (const delay of [300, 900, 1800, 3000]) {
+		const timer = setTimeout(query, delay);
+		if (typeof timer.unref === 'function') timer.unref();
+	}
+}
+
 console.log('[Frame Fix] Wrapper loaded');
+timingLog('wrapper-loaded');
 
 const WIN_USER_AGENT = `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${process.versions.chrome} Safari/537.36`;
 
@@ -15,8 +93,179 @@ function applyWindowsUserAgent(webContents) {
 	}
 }
 
-// Build the patched BrowserWindow class and Menu interceptor once,
-// on first require('electron'), then reuse via Proxy on every access.
+// ---- macOS-style title bar (Goal 2) ----------------------------------------
+//
+// Figma ships the same shell UI on every platform; the 38 px tab bar renders
+// Windows caption buttons on `!darwin`. We run that shell on a frameless
+// window and restyle the *existing* buttons (stable IDs) as macOS traffic
+// lights, so the window looks like the real macOS client without touching
+// Figma's layout code. The window manager no longer draws decorations, so
+// scripts/titlebar-preload.js restores edge resizing and tab-bar dragging.
+//
+// FIGMA_TITLEBAR=native keeps the old behavior (native frame + WM buttons).
+const TITLEBAR_MODE = process.env.FIGMA_TITLEBAR === 'native' ? 'native' : 'macos';
+
+// Runtime-injected (not build-time) so a single build supports both modes and
+// the rules win over the static "hide caption buttons" CSS patched into
+// shell.html. All selectors are IDs/roles that have been stable across Figma
+// releases; hashed class names are deliberately avoided.
+const MAC_TITLEBAR_CSS = `
+div[role="tablist"]{padding-left:80px!important}
+#__MENU_CAPTION_BUTTON__{display:none!important}
+html body #__CLOSE_CAPTION_BUTTON__,
+html body #__MINIMIZE_CAPTION_BUTTON__,
+html body #__MAXIMIZE_CAPTION_BUTTON__{
+  display:flex!important;position:fixed!important;top:13px!important;
+  width:12px!important;height:12px!important;min-width:12px!important;min-height:12px!important;
+  padding:0!important;margin:0!important;border:0!important;border-radius:50%!important;
+  justify-content:center!important;align-items:center!important;overflow:hidden!important;
+  box-shadow:inset 0 0 0 .5px rgba(0,0,0,.15)!important;
+  -webkit-app-region:no-drag!important;z-index:2147483000!important;
+  transition:background-color .15s ease!important;
+}
+html body #__CLOSE_CAPTION_BUTTON__{left:12px!important;background-color:#ff5f57!important;fill:#5c0000!important}
+html body #__MINIMIZE_CAPTION_BUTTON__{left:32px!important;background-color:#febc2e!important;fill:#5c3d00!important}
+html body #__MAXIMIZE_CAPTION_BUTTON__{left:52px!important;background-color:#28c840!important;fill:#0b4d12!important}
+html body #__CLOSE_CAPTION_BUTTON__ svg,
+html body #__MINIMIZE_CAPTION_BUTTON__ svg,
+html body #__MAXIMIZE_CAPTION_BUTTON__ svg{
+  width:8px!important;height:8px!important;opacity:0;transition:opacity .12s ease
+}
+html body :is(#__CLOSE_CAPTION_BUTTON__,#__MINIMIZE_CAPTION_BUTTON__,#__MAXIMIZE_CAPTION_BUTTON__):hover svg,
+html body :is(#__CLOSE_CAPTION_BUTTON__,#__MINIMIZE_CAPTION_BUTTON__,#__MAXIMIZE_CAPTION_BUTTON__):focus-visible svg{opacity:.8}
+html body :is(#__CLOSE_CAPTION_BUTTON__,#__MINIMIZE_CAPTION_BUTTON__,#__MAXIMIZE_CAPTION_BUTTON__):active{filter:brightness(.85)!important}
+html.figma-linux-inactive body :is(#__CLOSE_CAPTION_BUTTON__,#__MINIMIZE_CAPTION_BUTTON__,#__MAXIMIZE_CAPTION_BUTTON__){
+  background-color:#e2e2e2!important;box-shadow:inset 0 0 0 .5px rgba(0,0,0,.12)!important
+}
+html.figma-linux-inactive body :is(#__CLOSE_CAPTION_BUTTON__,#__MINIMIZE_CAPTION_BUTTON__,#__MAXIMIZE_CAPTION_BUTTON__) svg{opacity:0}
+html.figma-linux-fullscreen body :is(#__CLOSE_CAPTION_BUTTON__,#__MINIMIZE_CAPTION_BUTTON__,#__MAXIMIZE_CAPTION_BUTTON__){display:none!important}
+html.figma-linux-fullscreen div[role="tablist"]{padding-left:8px!important}
+`;
+
+let electronModule = null;
+
+// Called on every shell.html dom-ready. Injects the traffic-light styling and
+// remembers the contents so focus/fullscreen changes can toggle its classes.
+function installShellTitlebar(contents) {
+	try {
+		if (!electronModule || !contents || contents.isDestroyed()) return;
+		const url = contents.getURL();
+		if (!/\/shell\.html(?:[?#]|$)/.test(url)) return;
+		const win = electronModule.BrowserWindow.fromWebContents(contents);
+		if (!win || !win.__figmaMacTitlebar) return;
+		win.__figmaShellContents = contents;
+		contents.insertCSS(MAC_TITLEBAR_CSS).catch(() => {
+			// Styling is cosmetic; never fail startup over it.
+		});
+		console.log('[Frame Fix] macOS titlebar styling applied');
+	} catch (_err) {
+		// Cosmetic only.
+	}
+}
+
+// Handle window drag/resize coming from scripts/titlebar-preload.js. The
+// renderer sends absolute screen coordinates so no device-pixel math is needed
+// here; deltas are applied to the bounds captured at gesture start.
+const titlebarGestures = new Map();
+
+function applyTitlebarGesture(event, message) {
+	try {
+		if (message && message.phase === 'boot') {
+			if (process.env.FIGMA_DEBUG === '1') {
+				console.log(`[Frame Fix] titlebar preload active (shell=${!!message.shell})`);
+			}
+			return;
+		}
+		const win = electronModule.BrowserWindow.fromWebContents(event.sender);
+		if (!win || win.isDestroyed() || !message || !message.phase) return;
+
+		if (message.phase === 'toggle-maximize') {
+			if (win.isMaximized()) win.unmaximize();
+			else win.maximize();
+			return;
+		}
+
+		if (message.phase === 'resize-start' || message.phase === 'move-start') {
+			if (process.env.FIGMA_DEBUG === '1') {
+				console.log(`[Frame Fix] titlebar ${message.phase} dir=${message.dir || '-'}`);
+			}
+			titlebarGestures.set(win.id, {
+				kind: message.phase === 'resize-start' ? 'resize' : 'move',
+				dir: typeof message.dir === 'string' ? message.dir : '',
+				sx: Number(message.sx),
+				sy: Number(message.sy),
+				bounds: win.getBounds(),
+			});
+			return;
+		}
+
+		if (message.phase === 'resize-end' || message.phase === 'move-end') {
+			if (process.env.FIGMA_DEBUG === '1') {
+				console.log(`[Frame Fix] titlebar ${message.phase}`);
+			}
+			titlebarGestures.delete(win.id);
+			return;
+		}
+
+		const gesture = titlebarGestures.get(win.id);
+		if (!gesture) return;
+		const dx = Math.round(Number(message.sx) - gesture.sx);
+		const dy = Math.round(Number(message.sy) - gesture.sy);
+		if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
+		const b = gesture.bounds;
+
+		if (gesture.kind === 'move') {
+			win.setPosition(b.x + dx, b.y + dy);
+			return;
+		}
+
+		const dir = gesture.dir;
+		let x = b.x;
+		let y = b.y;
+		let width = b.width;
+		let height = b.height;
+		if (dir.includes('e')) width += dx;
+		if (dir.includes('s')) height += dy;
+		if (dir.includes('w')) {
+			x += dx;
+			width -= dx;
+		}
+		if (dir.includes('n')) {
+			y += dy;
+			height -= dy;
+		}
+
+		const [minW, minH] = win.getMinimumSize();
+		if (width < minW) {
+			if (dir.includes('w')) x = b.x + b.width - minW;
+			width = minW;
+		}
+		if (height < minH) {
+			if (dir.includes('n')) y = b.y + b.height - minH;
+			height = minH;
+		}
+		win.setBounds({ x, y, width, height });
+	} catch (_err) {
+		// A destroyed window or mid-shutdown sender must not throw.
+	}
+}
+
+function setShellClass(contents, className, enabled) {
+	try {
+		if (!contents || contents.isDestroyed()) return;
+		contents
+			.executeJavaScript(
+				`document.documentElement.classList.toggle(${JSON.stringify(className)}, ${enabled ? 'true' : 'false'})`
+			)
+			.catch(() => {
+				// Renderer gone.
+			});
+	} catch (_err) {
+		// Cosmetic only.
+	}
+}
+
+
 let PatchedBrowserWindow = null;
 let PatchedWebContentsView = null;
 let PatchedBrowserView = null;
@@ -29,16 +278,101 @@ Module.prototype.require = function(id) {
 		// Build patches once from the real electron module
 		if (!PatchedBrowserWindow) {
 			console.log('[Frame Fix] Intercepting electron module');
+			timingLog('electron-required');
+			try {
+				const app = result.app;
+				if (app && typeof app.whenReady === 'function') {
+					if (typeof app.isReady === 'function' && app.isReady()) {
+						timingLog('app-already-ready');
+					} else {
+						app.whenReady().then(() => timingLog('app-ready'));
+					}
+					app.on('browser-window-created', () => timingLog('browser-window-created'));
+
+					// Figma hosts the app UI in WebContentsView instances, so the
+					// BrowserWindow's own webContents may never load anything. Mark
+					// load progress on every contents object instead; the kind is
+					// included so markers stay distinguishable.
+					app.on('web-contents-created', (_event, contents) => {
+						try {
+							const kind = typeof contents.getType === 'function' ? contents.getType() : 'contents';
+							contents.once('dom-ready', () => {
+								timingLog(`contents-dom-ready(${kind})`);
+								installShellTitlebar(contents);
+							});
+							contents.once('did-finish-load', () => {
+								timingLog(`contents-did-finish-load(${kind})`);
+								logRendererTimings(contents, kind);
+							});
+						} catch (_err) {
+							// Timing hooks are best effort.
+						}
+					});
+				}
+			} catch (_err) {
+				// Timing hooks are best effort.
+			}
 			const OriginalBrowserWindow = result.BrowserWindow;
 			const OriginalWebContentsView = result.WebContentsView;
 			const OriginalBrowserView = result.BrowserView;
 			const OriginalMenu = result.Menu;
+
+			electronModule = result;
+
+			// Window chrome for the frameless macOS-style title bar.
+			// scripts/titlebar-preload.js runs in every renderer of the default
+			// session; the query below tells it whether its window is frameless.
+			try {
+				result.ipcMain.on('figma-linux:titlebar-query', (event) => {
+					const win = OriginalBrowserWindow.fromWebContents(event.sender);
+					event.returnValue = !!(win && win.__figmaMacTitlebar);
+				});
+				result.ipcMain.on('figma-linux:titlebar', (event, message) => {
+					applyTitlebarGesture(event, message);
+				});
+			} catch (_err) {
+				// IPC is only needed for the custom title bar.
+			}
+			if (process.platform === 'linux' && TITLEBAR_MODE === 'macos') {
+				const preloadFile = path.join(__dirname, 'titlebar-preload.js');
+				const applyPreload = () => {
+					try {
+						const ses = result.session.defaultSession;
+						if (typeof ses.registerPreloadScript === 'function') {
+							// Electron 35+: replaces the deprecated
+							// getPreloads()/setPreloads() pair.
+							ses.registerPreloadScript({ type: 'frame', filePath: preloadFile });
+						} else {
+							const preloads = ses.getPreloads();
+							if (!preloads.includes(preloadFile)) {
+								ses.setPreloads([...preloads, preloadFile]);
+							}
+						}
+						console.log('[Frame Fix] Titlebar preload installed');
+					} catch (err) {
+						console.warn('[Frame Fix] Could not install titlebar preload:', err && err.message);
+					}
+				};
+				try {
+					if (result.app.isReady()) applyPreload();
+					else result.app.whenReady().then(applyPreload);
+				} catch (_err) {
+					// Never make optional chrome fatal.
+				}
+			}
 
 			PatchedBrowserWindow = class BrowserWindowWithFrame extends OriginalBrowserWindow {
 				constructor(options) {
 					// Detect tray window by its preload script path
 					const preloadPath = options?.webPreferences?.preload || '';
 					const isTrayWindow = preloadPath.includes('tray_binding_renderer');
+
+					// Figma's main/detached windows are the only ones built with
+					// titleBarStyle (build.sh rewrites "hidden" to "default").
+					// Tray, loading-screen and preview windows never set it.
+					const wantsCustomChrome = !!options && options.titleBarStyle !== undefined;
+					const macTitlebar =
+						process.platform === 'linux' && TITLEBAR_MODE === 'macos' && wantsCustomChrome && !isTrayWindow;
 
 					if (isTrayWindow) {
 						console.log('[Frame Fix] Tray notification BrowserWindow detected');
@@ -49,16 +383,41 @@ Module.prototype.require = function(id) {
 					if (process.platform === 'linux') {
 						options = options || {};
 						const originalFrame = options.frame;
-						// Force native frame
-						options.frame = true;
+						// macOS mode: frameless window, chrome drawn by the shell
+						// plus titlebar-preload.js. Native mode: WM frame remains.
+						options.frame = !macTitlebar;
 						// Hide the menu bar by default (Alt key will toggle it)
 						options.autoHideMenuBar = true;
 						// Remove custom titlebar options
 						delete options.titleBarStyle;
 						delete options.titleBarOverlay;
-						console.log(`[Frame Fix] Modified frame from ${originalFrame} to true`);
+						console.log(
+							`[Frame Fix] Modified frame from ${originalFrame} to ${options.frame}` +
+								(macTitlebar ? ' (macOS titlebar)' : '')
+						);
 					}
 					super(options);
+					timingLog(isTrayWindow ? 'tray-window-created' : 'main-window-created');
+
+					if (process.platform === 'linux') {
+						this.__figmaMacTitlebar = macTitlebar;
+
+						if (macTitlebar) {
+							// Traffic lights turn gray while the window is in the
+							// background, matching macOS. The shell contents may
+							// not exist until dom-ready of shell.html.
+							this.on('focus', () => setShellClass(this.__figmaShellContents, 'figma-linux-inactive', false));
+							this.on('blur', () => setShellClass(this.__figmaShellContents, 'figma-linux-inactive', true));
+							// Fullscreen hides the traffic lights and the reserved
+							// left space, like the real macOS client.
+							this.on('enter-full-screen', () =>
+								setShellClass(this.__figmaShellContents, 'figma-linux-fullscreen', true)
+							);
+							this.on('leave-full-screen', () =>
+								setShellClass(this.__figmaShellContents, 'figma-linux-fullscreen', false)
+							);
+						}
+					}
 
 					if (process.platform === 'linux') {
 						if (!isTrayWindow) {
