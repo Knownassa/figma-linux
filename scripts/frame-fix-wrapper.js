@@ -324,6 +324,66 @@ function installDiagnostics(electron) {
 		}).catch(() => {});
 	};
 
+	const logMetrics = (why) => {
+		try {
+			const metrics = app.getAppMetrics()
+				.map((m) => ({
+					type: m.type,
+					pid: m.pid,
+					cpu: Math.round((m.cpu && m.cpu.percentCPU) || 0),
+					mb: Math.round(((m.memory && m.memory.workingSetSize) || 0) / 1024),
+				}))
+				.sort((a, b) => b.cpu - a.cpu)
+				.slice(0, 6);
+			diagLog(`processes (${why}): ${JSON.stringify(metrics)}`);
+		} catch (_err) {
+			// Metrics are best effort.
+		}
+	};
+
+	// A main-process stall freezes every window: measure timer drift.
+	let stalls = 0;
+	let last = Date.now();
+	const watchdog = setInterval(() => {
+		const now = Date.now();
+		const drift = now - last - 500;
+		last = now;
+		if (drift > 1000 && stalls < 20) {
+			stalls += 1;
+			diagLog(`main process stalled ${drift} ms`);
+			logMetrics('stall');
+		}
+	}, 500);
+	if (watchdog.unref) watchdog.unref();
+
+	const probeWebGPU = async () => {
+		try {
+			const shell = electron.webContents.getAllWebContents()
+				.find((c) => !c.isDestroyed() && /^file:/.test(c.getURL()));
+			if (!shell) {
+				diagLog('webgpu probe skipped: no local page to run in');
+				return;
+			}
+			const result = await shell.executeJavaScript(
+				`(async () => {
+					try {
+						if (!navigator.gpu) return { gpu: false };
+						const adapter = await navigator.gpu.requestAdapter();
+						if (!adapter) return { gpu: true, adapter: null };
+						const info = adapter.info || {};
+						return { gpu: true, adapter: true, vendor: info.vendor, architecture: info.architecture, fallback: !!adapter.isFallbackAdapter };
+					} catch (e) { return { error: String(e) }; }
+				})()`
+			);
+			diagLog(`webgpu probe: ${JSON.stringify(result)}`);
+			if (!result.adapter) {
+				diagLog('No WebGPU adapter: Figma shaders will be unavailable. Try FIGMA_WEBGPU=vulkan with FIGMA_USE_X11=1.');
+			}
+		} catch (err) {
+			diagLog(`webgpu probe failed: ${err && err.message}`);
+		}
+	};
+
 	app.once('browser-window-created', () => {
 		setTimeout(async () => {
 			try {
@@ -342,6 +402,7 @@ function installDiagnostics(electron) {
 					diagLog(`gpu devices: ${JSON.stringify(devices)}`);
 				}
 				const features = typeof app.getGPUFeatureStatus === 'function' ? app.getGPUFeatureStatus() : {};
+				probeWebGPU();
 				if (process.env.FIGMA_GPU_PROBE === '1') probeWebGL('requested');
 				else if (features.webgl && features.webgl !== 'enabled' && !String(features.webgl).startsWith('enabled')) {
 					probeWebGL(`webgl=${features.webgl}`);
@@ -367,7 +428,35 @@ function installDiagnostics(electron) {
 		diagLog(`render-process-gone reason=${details.reason} exitCode=${details.exitCode} url=${url.split('?')[0]}`);
 	});
 
+	const sinceStart = () => Math.round(process.uptime() * 1000);
+	const shortUrl = (contents) => {
+		try {
+			return contents.getURL().split('?')[0].slice(0, 120);
+		} catch (_err) {
+			return '';
+		}
+	};
+
 	app.on('web-contents-created', (_event, contents) => {
+		try {
+			contents.on('did-fail-load', (_e, code, description, url, isMainFrame) => {
+				if (isMainFrame && code !== -3) {
+					diagLog(`load failed t=${sinceStart()}ms code=${code} ${description} ${String(url).split('?')[0].slice(0, 120)}`);
+				}
+			});
+			contents.on('did-finish-load', () => {
+				diagLog(`loaded t=${sinceStart()}ms ${shortUrl(contents)}`);
+			});
+			contents.on('unresponsive', () => {
+				diagLog(`UNRESPONSIVE t=${sinceStart()}ms ${shortUrl(contents)}`);
+				logMetrics('unresponsive');
+			});
+			contents.on('responsive', () => {
+				diagLog(`responsive again t=${sinceStart()}ms ${shortUrl(contents)}`);
+			});
+		} catch (_err) {
+			// Diagnostics must never break the app.
+		}
 		try {
 			contents.on('console-message', (event, level, message) => {
 				// Newer Electron passes one event object; older passes positional args.

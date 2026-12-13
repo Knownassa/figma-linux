@@ -150,3 +150,17 @@ test('FIGMA_GPU_FLAGS unset adds nothing', () => {
   const args = launchArgs();
   assert.ok(!args.includes('--use-angle=gl'));
 });
+
+test('WebGPU is enabled by default so Figma shaders get an adapter', () => {
+  const args = launchArgs();
+  assert.ok(args.includes('--enable-unsafe-webgpu'));
+  assert.ok(!args.includes('--enable-features=Vulkan'));
+});
+
+test('FIGMA_WEBGPU=vulkan adds Vulkan; off leaves Chromium defaults', () => {
+  const vulkan = launchArgs({ env: { FIGMA_WEBGPU: 'vulkan' } });
+  assert.ok(vulkan.includes('--enable-unsafe-webgpu'));
+  assert.ok(vulkan.includes('--enable-features=Vulkan'));
+  const off = launchArgs({ env: { FIGMA_WEBGPU: 'off' } });
+  assert.ok(!off.includes('--enable-unsafe-webgpu'));
+});

@@ -83,6 +83,10 @@ FIGMA_USE_X11=1 figma-desktop        # XWayland instead of native Wayland
 FIGMA_GPU_FLAGS='--use-gl=angle --use-angle=gl' figma-desktop   # extra Chromium switches
 ```
 
+**"Shaders require WebGPU support"**: Chromium exposes no WebGPU adapter on Linux by default. The launcher now enables `--enable-unsafe-webgpu` (a software adapter on native Wayland, where Vulkan cannot run). For a hardware adapter use X11: `FIGMA_USE_X11=1 FIGMA_WEBGPU=vulkan figma-desktop`. Check `[diag] webgpu probe` in the log.
+
+**App feels frozen on start?** The log records `loaded t=…ms` milestones, `UNRESPONSIVE` events with a process CPU/memory snapshot, and `main process stalled` lines. Attach `grep '\[diag\]'` output to a bug report.
+
 On hybrid Intel/NVIDIA laptops a harmless `nv_gbm ... GBM-DRV error` line may appear; check the `[diag] webgl probe` line for the real result. Please attach the `[diag]` lines when reporting an issue.
 
 ## Installation

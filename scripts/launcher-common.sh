@@ -136,6 +136,24 @@ build_electron_args() {
 
 	select_renderer || return 1
 
+	# Figma's shader effects need WebGPU. Chromium on Linux exposes no WebGPU
+	# adapter by default (navigator.gpu.requestAdapter() resolves to null), which
+	# shows "Shaders require WebGPU support". --enable-unsafe-webgpu gives an
+	# adapter (software on native Wayland, because Vulkan cannot run under
+	# --ozone-platform=wayland). FIGMA_WEBGPU=vulkan also enables Vulkan, which
+	# yields a hardware adapter on X11/XWayland; FIGMA_WEBGPU=off disables both.
+	case "${FIGMA_WEBGPU:-auto}" in
+		off | 0) log_message 'WebGPU: left at Chromium defaults (FIGMA_WEBGPU=off)' ;;
+		vulkan)
+			electron_args+=('--enable-unsafe-webgpu' '--enable-features=Vulkan')
+			log_message 'WebGPU: enabled with Vulkan (FIGMA_WEBGPU=vulkan)'
+			;;
+		*)
+			electron_args+=('--enable-unsafe-webgpu')
+			log_message 'WebGPU: enabled (--enable-unsafe-webgpu)'
+			;;
+	esac
+
 	# Troubleshooting escape hatch: extra Chromium/Electron switches, e.g.
 	# FIGMA_GPU_FLAGS='--use-gl=angle --use-angle=gl'. Split on whitespace.
 	if [[ -n ${FIGMA_GPU_FLAGS:-} ]]; then

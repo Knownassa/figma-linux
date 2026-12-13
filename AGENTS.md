@@ -253,6 +253,7 @@ window is native Wayland):
 | `FIGMA_FONT_CACHE_DISABLED=1` | Disable the persistent font-metadata cache |
 | `FIGMA_FONT_PREWARM` | `auto` (default: cold caches only, after first content load + 1.5 s grace), `1`/`off` (force/disable worker prewarm) |
 | `FIGMA_TIMING=1` | Write `[timing]` startup markers to `launcher.log` (also enabled by `FIGMA_DEBUG=1`) |
+| `FIGMA_WEBGPU=auto\|vulkan\|off` | WebGPU for Figma shaders. `auto` (default) adds `--enable-unsafe-webgpu` (software adapter on native Wayland); `vulkan` also adds `--enable-features=Vulkan` (hardware adapter on X11/XWayland only); `off` keeps Chromium defaults |
 | `FIGMA_GPU_FLAGS` | Extra Chromium/Electron switches appended to the launch line (troubleshooting, e.g. `--use-gl=angle --use-angle=gl`) |
 | `FIGMA_GPU_PROBE=1` | Run the hidden-window WebGL probe on every launch (otherwise only when a GPU problem is signalled) |
 | `FIGMA_FONT_AGENT_URL` | External font agent endpoint |
@@ -263,7 +264,10 @@ window is native Wayland):
 Logs: `~/.cache/figma-desktop-linux/launcher.log`. Graphics diagnostics are
 prefixed `[diag]`: GPU feature status and devices after the first window, GPU/
 renderer process crashes, renderer console errors mentioning WebGL/GL, and a
-one-off WebGL probe when a problem is signalled. The per-menu-call
+one-off WebGL probe when a problem is signalled, a WebGPU adapter probe, load
+milestones (`loaded t=…ms`), `UNRESPONSIVE`/`responsive again` events with a
+per-process CPU/memory snapshot, and `main process stalled N ms` (500 ms timer
+drift > 1 s). The per-menu-call
 `Intercepting setApplicationMenu` lines now need `FIGMA_DEBUG=1`.
 
 ---
