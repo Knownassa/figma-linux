@@ -253,12 +253,18 @@ window is native Wayland):
 | `FIGMA_FONT_CACHE_DISABLED=1` | Disable the persistent font-metadata cache |
 | `FIGMA_FONT_PREWARM` | `auto` (default: cold caches only, after first content load + 1.5 s grace), `1`/`off` (force/disable worker prewarm) |
 | `FIGMA_TIMING=1` | Write `[timing]` startup markers to `launcher.log` (also enabled by `FIGMA_DEBUG=1`) |
+| `FIGMA_GPU_FLAGS` | Extra Chromium/Electron switches appended to the launch line (troubleshooting, e.g. `--use-gl=angle --use-angle=gl`) |
+| `FIGMA_GPU_PROBE=1` | Run the hidden-window WebGL probe on every launch (otherwise only when a GPU problem is signalled) |
 | `FIGMA_FONT_AGENT_URL` | External font agent endpoint |
 | `FIGMA_FONT_AGENT_DISABLED=1` | Disable external agent lookup |
 | `FIGMA_BUILTIN_FONT_AGENT_DISABLED=1` | Disable built-in localhost helper |
 | `APPIMAGE_EXTRACT_AND_RUN=1` | Run AppImage without FUSE mounting |
 
-Logs: `~/.cache/figma-desktop-linux/launcher.log`.
+Logs: `~/.cache/figma-desktop-linux/launcher.log`. Graphics diagnostics are
+prefixed `[diag]`: GPU feature status and devices after the first window, GPU/
+renderer process crashes, renderer console errors mentioning WebGL/GL, and a
+one-off WebGL probe when a problem is signalled. The per-menu-call
+`Intercepting setApplicationMenu` lines now need `FIGMA_DEBUG=1`.
 
 ---
 

@@ -71,6 +71,20 @@ The build script performs a multi-stage pipeline:
 3. **Package** — Bundles a matching Electron binary + patched `app.asar` into your chosen format
 4. **Integrate** — On first launch, the AppImage automatically registers a `.desktop` file and `figma://` URI handler
 
+### Troubleshooting WebGL / graphics
+
+Figma needs WebGL. Every launch logs a `[diag]` summary (GPU features, devices, GPU crashes, WebGL errors) to `~/.cache/figma-desktop-linux/launcher.log`:
+
+```bash
+grep '\[diag\]' ~/.cache/figma-desktop-linux/launcher.log
+FIGMA_GPU_PROBE=1 figma-desktop      # also log a WebGL2/WebGL1 probe
+FIGMA_RENDERER=software figma-desktop   # CPU WebGL (SwiftShader) if the GPU path is broken
+FIGMA_USE_X11=1 figma-desktop        # XWayland instead of native Wayland
+FIGMA_GPU_FLAGS='--use-gl=angle --use-angle=gl' figma-desktop   # extra Chromium switches
+```
+
+On hybrid Intel/NVIDIA laptops a harmless `nv_gbm ... GBM-DRV error` line may appear; check the `[diag] webgl probe` line for the real result. Please attach the `[diag]` lines when reporting an issue.
+
 ## Installation
 
 ### Download a prebuilt release

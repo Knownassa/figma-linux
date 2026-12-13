@@ -136,6 +136,15 @@ build_electron_args() {
 
 	select_renderer || return 1
 
+	# Troubleshooting escape hatch: extra Chromium/Electron switches, e.g.
+	# FIGMA_GPU_FLAGS='--use-gl=angle --use-angle=gl'. Split on whitespace.
+	if [[ -n ${FIGMA_GPU_FLAGS:-} ]]; then
+		local extra_flags
+		read -r -a extra_flags <<< "$FIGMA_GPU_FLAGS"
+		electron_args+=("${extra_flags[@]}")
+		log_message "Extra GPU flags (FIGMA_GPU_FLAGS): $FIGMA_GPU_FLAGS"
+	fi
+
 	# X11 session - no backend override needed
 	if [[ $is_wayland != true ]]; then
 		log_message 'X11 session detected'

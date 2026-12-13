@@ -254,6 +254,137 @@ html.figma-linux-fullscreen body :is(#__CLOSE_CAPTION_BUTTON__,#__MINIMIZE_CAPTI
 html.figma-linux-fullscreen div[role="tablist"]{padding-left:8px!important}
 `;
 
+// ---------------------------------------------------------------------------
+// Diagnostics: make graphics problems visible in launcher.log.
+//
+// Always logged (cheap): GPU feature status once the first window exists, GPU /
+// renderer process crashes, and renderer console errors that mention WebGL/GL.
+// When a problem is signalled, a hidden window runs a one-off WebGL probe so the
+// log says whether WebGL2/WebGL1 actually work and on which renderer.
+// FIGMA_GPU_PROBE=1 forces the probe on every launch.
+const DIAG_PATTERN = /webgl|context lost|gpu process|gl_invalid|egl|angle|gbm|vulkan/i;
+let diagInstalled = false;
+
+function diagLog(message) {
+	console.log(`[diag] ${message}`);
+}
+
+function installDiagnostics(electron) {
+	if (diagInstalled) return;
+	diagInstalled = true;
+	const app = electron && electron.app;
+	if (!app || typeof app.on !== 'function') return;
+
+	let probed = false;
+	let consoleErrors = 0;
+
+	const probeWebGL = (reason) => {
+		if (probed) return;
+		probed = true;
+		app.whenReady().then(async () => {
+			let win = null;
+			try {
+				win = new electron.BrowserWindow({
+					show: false,
+					width: 64,
+					height: 64,
+					webPreferences: { sandbox: true, contextIsolation: true },
+				});
+				await win.loadURL('data:text/html,<canvas id=c></canvas>');
+				const result = await win.webContents.executeJavaScript(
+					`(() => {
+						const out = {};
+						const canvas = document.getElementById('c');
+						for (const type of ['webgl2', 'webgl']) {
+							let gl = null;
+							try { gl = canvas.getContext(type); } catch (e) { out[type + 'Error'] = String(e); }
+							out[type] = !!gl;
+							if (gl) {
+								const ext = gl.getExtension('WEBGL_debug_renderer_info');
+								out.renderer = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+								break;
+							}
+						}
+						return out;
+					})()`
+				);
+				diagLog(`webgl probe (${reason}): ${JSON.stringify(result)}`);
+				if (!result.webgl2 && !result.webgl) {
+					diagLog('WebGL is unavailable. Try FIGMA_RENDERER=software, or FIGMA_USE_X11=1, and attach this log to a bug report.');
+				}
+			} catch (err) {
+				diagLog(`webgl probe failed: ${err && err.message}`);
+			} finally {
+				try {
+					if (win && !win.isDestroyed()) win.destroy();
+				} catch (_err) {
+					// Already gone.
+				}
+			}
+		}).catch(() => {});
+	};
+
+	app.once('browser-window-created', () => {
+		setTimeout(async () => {
+			try {
+				diagLog(`session=${process.env.XDG_SESSION_TYPE || '?'} desktop=${process.env.XDG_CURRENT_DESKTOP || '?'} wayland=${NATIVE_WAYLAND} electron=${process.versions.electron} chrome=${process.versions.chrome}`);
+				if (typeof app.getGPUFeatureStatus === 'function') {
+					diagLog(`gpu features: ${JSON.stringify(app.getGPUFeatureStatus())}`);
+				}
+				if (typeof app.getGPUInfo === 'function') {
+					const info = await app.getGPUInfo('basic');
+					const devices = ((info && info.gpuDevice) || []).map((d) => ({
+						vendor: `0x${(d.vendorId || 0).toString(16)}`,
+						device: `0x${(d.deviceId || 0).toString(16)}`,
+						active: !!d.active,
+						driver: d.driverVendor || undefined,
+					}));
+					diagLog(`gpu devices: ${JSON.stringify(devices)}`);
+				}
+				const features = typeof app.getGPUFeatureStatus === 'function' ? app.getGPUFeatureStatus() : {};
+				if (process.env.FIGMA_GPU_PROBE === '1') probeWebGL('requested');
+				else if (features.webgl && features.webgl !== 'enabled' && !String(features.webgl).startsWith('enabled')) {
+					probeWebGL(`webgl=${features.webgl}`);
+				}
+			} catch (err) {
+				diagLog(`gpu status failed: ${err && err.message}`);
+			}
+		}, 4000);
+	});
+
+	app.on('child-process-gone', (_event, details) => {
+		diagLog(`child-process-gone type=${details.type} reason=${details.reason} exitCode=${details.exitCode} name=${details.name || '-'}`);
+		if (details.type === 'GPU') probeWebGL('gpu-process-gone');
+	});
+
+	app.on('render-process-gone', (_event, contents, details) => {
+		let url = '';
+		try {
+			url = contents.getURL();
+		} catch (_err) {
+			// Destroyed.
+		}
+		diagLog(`render-process-gone reason=${details.reason} exitCode=${details.exitCode} url=${url.split('?')[0]}`);
+	});
+
+	app.on('web-contents-created', (_event, contents) => {
+		try {
+			contents.on('console-message', (event, level, message) => {
+				// Newer Electron passes one event object; older passes positional args.
+				const text = typeof message === 'string' ? message : (event && event.message) || '';
+				const lvl = typeof level === 'number' ? level : (event && event.level);
+				const isError = lvl === 3 || lvl === 'error' || lvl === 2 || lvl === 'warning';
+				if (!isError || !DIAG_PATTERN.test(text) || consoleErrors >= 20) return;
+				consoleErrors += 1;
+				diagLog(`renderer console: ${text.slice(0, 240)}`);
+				if (/webgl|context lost/i.test(text)) probeWebGL('console-error');
+			});
+		} catch (_err) {
+			// Diagnostics must never break the app.
+		}
+	});
+}
+
 let electronModule = null;
 const shellTitlebarContents = new Set();
 
@@ -480,6 +611,11 @@ Module.prototype.require = function(id) {
 		if (!PatchedBrowserWindow) {
 			console.log('[Frame Fix] Intercepting electron module');
 			timingLog('electron-required');
+			try {
+				installDiagnostics(result);
+			} catch (_err) {
+				// Diagnostics are best effort.
+			}
 			try {
 				const app = result.app;
 				if (app && typeof app.whenReady === 'function') {
@@ -821,14 +957,14 @@ Module.prototype.require = function(id) {
 			// Intercept Menu.setApplicationMenu to hide menu bar on Linux
 			const originalSetAppMenu = OriginalMenu.setApplicationMenu.bind(OriginalMenu);
 			patchedSetApplicationMenu = function(menu) {
-				console.log('[Frame Fix] Intercepting setApplicationMenu');
+				if (process.env.FIGMA_DEBUG === '1') console.log('[Frame Fix] Intercepting setApplicationMenu');
 				originalSetAppMenu(menu);
 				if (process.platform === 'linux') {
 					for (const win of PatchedBrowserWindow.getAllWindows()) {
 						if (win.isDestroyed()) continue;
 						win.setMenuBarVisibility(false);
 					}
-					console.log('[Frame Fix] Menu bar hidden on all windows');
+					if (process.env.FIGMA_DEBUG === '1') console.log('[Frame Fix] Menu bar hidden on all windows');
 				}
 			};
 

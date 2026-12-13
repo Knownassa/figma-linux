@@ -139,3 +139,14 @@ test('url scheme registration registers when no mimeapps.list exists', () => {
   const calls = registerUrlScheme();
   assert.equal(calls, 'default figma-desktop.desktop x-scheme-handler/figma\n');
 });
+
+test('FIGMA_GPU_FLAGS appends extra switches verbatim, split on whitespace', () => {
+  const args = launchArgs({ env: { FIGMA_GPU_FLAGS: '--use-gl=angle   --use-angle=gl' } });
+  assert.ok(args.includes('--use-gl=angle'));
+  assert.ok(args.includes('--use-angle=gl'));
+});
+
+test('FIGMA_GPU_FLAGS unset adds nothing', () => {
+  const args = launchArgs();
+  assert.ok(!args.includes('--use-angle=gl'));
+});
