@@ -848,6 +848,24 @@ Module.prototype.require = function(id) {
 						// Custom modes: frameless window, chrome drawn by the shell
 						// plus titlebar-preload.js. Native mode: WM frame remains.
 						options.frame = !customChrome;
+						if (customChrome) {
+							// A transparent surface has nothing to hit-test on some
+							// compositors: clicks fall through to the window behind.
+							// The main window must be opaque; the shell view is
+							// transparent on top of this colour.
+							if (options.transparent) options.transparent = false;
+							const bg = typeof options.backgroundColor === 'string' ? options.backgroundColor : '';
+							if (!bg || /^#[0-9a-f]{2}00{6}$/i.test(bg) || /^#0{6,8}$/i.test(bg) || bg === 'transparent') {
+								const dark = !(electronModule && electronModule.nativeTheme)
+									|| electronModule.nativeTheme.shouldUseDarkColors !== false;
+								options.backgroundColor = dark ? '#2c2c2c' : '#ffffff';
+							}
+						}
+						diagLog(
+							`window ${isTrayWindow ? 'tray' : customChrome ? 'main' : 'other'} created t=${Math.round(process.uptime() * 1000)}ms ` +
+								`frame=${options.frame} transparent=${!!options.transparent} show=${options.show} ` +
+								`bg=${options.backgroundColor || '-'} ${options.width || '?'}x${options.height || '?'}@${options.x ?? '?'},${options.y ?? '?'}`
+						);
 						// Hide the menu bar by default (Alt key will toggle it)
 						options.autoHideMenuBar = true;
 						// Remove custom titlebar options
@@ -860,6 +878,28 @@ Module.prototype.require = function(id) {
 					}
 					super(options);
 					timingLog(isTrayWindow ? 'tray-window-created' : 'main-window-created');
+
+					if (process.platform === 'linux' && !isTrayWindow) {
+						// Window lifecycle in the log: a window that is created but
+						// never shown, or shown with odd bounds, explains "frozen".
+						const label = customChrome ? 'main' : 'other';
+						const t = () => Math.round(process.uptime() * 1000);
+						const bounds = () => {
+							try {
+								const b = this.getBounds();
+								return `${b.width}x${b.height}@${b.x},${b.y}`;
+							} catch (_err) {
+								return '?';
+							}
+						};
+						this.once('ready-to-show', () => diagLog(`window ${label} ready-to-show t=${t()}ms ${bounds()}`));
+						this.on('show', () => diagLog(`window ${label} show t=${t()}ms ${bounds()} maximized=${this.isMaximized()}`));
+						this.on('hide', () => diagLog(`window ${label} hide t=${t()}ms`));
+						this.on('maximize', () => diagLog(`window ${label} maximize t=${t()}ms ${bounds()}`));
+						this.on('unmaximize', () => diagLog(`window ${label} unmaximize t=${t()}ms ${bounds()}`));
+						this.once('focus', () => diagLog(`window ${label} first focus t=${t()}ms`));
+						this.on('unresponsive', () => diagLog(`window ${label} UNRESPONSIVE t=${t()}ms`));
+					}
 
 					if (process.platform === 'linux') {
 						this.__figmaCustomChrome = customChrome;
