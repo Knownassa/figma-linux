@@ -93,18 +93,19 @@ On hybrid Intel/NVIDIA laptops a harmless `nv_gbm ... GBM-DRV error` line may ap
 
 ### Download a prebuilt release
 
-Grab the latest `.deb` or `.AppImage` from the [Releases page](https://github.com/Knownassa/figma-linux/releases/latest) (check `SHA256SUMS` after downloading):
+Grab the package for your distro from the [Releases page](https://github.com/Knownassa/figma-linux/releases/latest), and check it against `SHA256SUMS`:
+
+| Distro | File | Install |
+| --- | --- | --- |
+| Debian, Ubuntu, Mint, Pop!_OS, Cutefish | `figma-desktop_*_amd64.deb` | `sudo apt install ./figma-desktop_*_amd64.deb` |
+| Fedora, RHEL, Rocky, Alma, openSUSE | `figma-desktop-*.x86_64.rpm` | `sudo dnf install ./figma-desktop-*.x86_64.rpm` (openSUSE: `sudo zypper install ./figma-desktop-*.x86_64.rpm`) |
+| Arch, Manjaro, NixOS, anything else | `figma-desktop-*-amd64.AppImage` | `chmod +x figma-desktop-*-amd64.AppImage && ./figma-desktop-*-amd64.AppImage` |
 
 ```bash
-# Debian/Ubuntu
-sudo apt install ./figma-desktop_*_amd64.deb
-
-# Any distro
-chmod +x figma-desktop-*-amd64.AppImage
-./figma-desktop-*-amd64.AppImage
+sha256sum -c SHA256SUMS --ignore-missing
 ```
 
-The packages are built from the official Figma installer with this repository's patches applied; Figma itself remains Figma, Inc.'s software.
+All packages are x86_64 only (Figma's Windows installer is x64-only). They are built by the [release workflow](.github/workflows/release.yml) from the official Figma installer with this repository's patches; Figma itself remains Figma, Inc.'s software. Maintainers can publish a new release from the Actions tab (**build release packages** → *Run workflow*).
 
 ### Build and install from source
 
