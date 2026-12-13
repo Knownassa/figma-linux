@@ -93,6 +93,72 @@ function applyWindowsUserAgent(webContents) {
 	}
 }
 
+// ---- Window bounds safety net ----------------------------------------------
+//
+// Figma persists the main window bounds in settings.json and restores them on
+// launch. When the saved rectangle no longer lands on a connected display
+// (monitor unplugged/rearranged, or a compositor whose X screen is smaller
+// than the desktop it still composites), the window opens where the user
+// cannot reach it: it may render but receive no pointer input, or stay fully
+// off-screen. Keep the requested size and clamp the position into the
+// best-overlapping (or primary) display's work area. Only runs when fewer
+// than 64x64 px of the window would be visible, so normal placements —
+// including monitors left of the primary with negative coordinates — are
+// never touched.
+function sanitizeInitialBounds(options) {
+	if (!options || !Number.isFinite(options.x) || !Number.isFinite(options.y)) return;
+	const width = Number.isFinite(options.width) ? options.width : 0;
+	const height = Number.isFinite(options.height) ? options.height : 0;
+	if (width <= 0 || height <= 0) return;
+
+	let displays;
+	try {
+		displays = electronModule.screen.getAllDisplays();
+	} catch (_err) {
+		return;
+	}
+	if (!Array.isArray(displays) || displays.length === 0) return;
+
+	let best = null;
+	let bestOverlap = 0;
+	let reachable = false;
+	for (const display of displays) {
+		const area = display.workArea;
+		const overlapX = Math.min(options.x + width, area.x + area.width) - Math.max(options.x, area.x);
+		const overlapY = Math.min(options.y + height, area.y + area.height) - Math.max(options.y, area.y);
+		if (overlapX <= 0 || overlapY <= 0) continue;
+		const overlap = overlapX * overlapY;
+		if (overlap > bestOverlap) {
+			bestOverlap = overlap;
+			best = display;
+		}
+		// A window is usable once a corner is on some display.
+		if (overlapX >= 64 && overlapY >= 64) reachable = true;
+	}
+	if (reachable) return;
+
+	let target = best;
+	if (!target) {
+		try {
+			target = electronModule.screen.getPrimaryDisplay();
+		} catch (_err) {
+			return;
+		}
+	}
+	if (!target) return;
+
+	const area = target.workArea;
+	const clamp = (value, start, end) => Math.round(Math.min(Math.max(value, start), Math.max(start, end)));
+	const x = clamp(options.x, area.x, area.x + area.width - width);
+	const y = clamp(options.y, area.y, area.y + area.height - height);
+	console.log(
+		`[Frame Fix] Window bounds ${options.x},${options.y} ${width}x${height} were outside every display; ` +
+			`moved to ${x},${y} (${target.label || 'display'})`
+	);
+	options.x = x;
+	options.y = y;
+}
+
 // ---- macOS-style title bar (Goal 2) ----------------------------------------
 //
 // Figma ships the same shell UI on every platform; the 38 px tab bar renders
@@ -383,6 +449,7 @@ Module.prototype.require = function(id) {
 					if (process.platform === 'linux') {
 						options = options || {};
 						const originalFrame = options.frame;
+						if (!isTrayWindow) sanitizeInitialBounds(options);
 						// macOS mode: frameless window, chrome drawn by the shell
 						// plus titlebar-preload.js. Native mode: WM frame remains.
 						options.frame = !macTitlebar;

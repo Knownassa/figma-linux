@@ -136,6 +136,11 @@ Intercepts `Module.prototype.require('electron')` and returns a `Proxy`:
   deletes custom titlebar options.
 - Spoofs a **Windows User-Agent** on web contents (enables desktop/local-font
   flows).
+- Clamps restored window bounds that no longer land on any display (monitor
+  unplugged/rearranged, or a compositor whose X screen is smaller than its
+  desktop) into the best-overlapping work area, keeping the requested size.
+  Only runs when fewer than 64×64 px of the window would be visible; logs
+  `[Frame Fix] Window bounds … were outside every display`.
 - Overrides `getContentBounds()` to use `getSize()` and bypasses stale Chromium
   layout caches after tiling/maximize; re-emits `resize`; calibrates frame
   overhead.
@@ -289,6 +294,14 @@ when tools are missing.
 - **`--no-sandbox` is intentional**; removing it breaks OAuth/IPC.
 - **Hard-fail patches**: `handleCommandLineArgs` exits the build if its pattern
   is missing; most others warn. Keep this behavior explicit.
+- **Multi-monitor XWayland (Cutefish)**: the compositor can expose a 1920×1080
+  X screen while compositing a 3840×1080 desktop. Windows moved to the other
+  monitor still render but receive no pointer input (root "X" cursor). Measured
+  on the dev machine (eDP-1 at +0+0, HDMI-A-1 at −1920+0, `_NET_DESKTOP_GEOMETRY`
+  `3840,1080`): Figma's saved `x:1920` opened on the input-dead output. The
+  wrapper's bounds clamp keeps it reachable; native Wayland
+  (`FIGMA_USE_WAYLAND=1`) is unaffected. Do not "fix" this by moving windows
+  with `XMoveWindow` — the WM rejects it.
 - **AppImage component id** is `io.github.nickvdp.figma-desktop-linux` (may
   differ from upstream owner naming) — changing it affects desktop file /
   update identity.

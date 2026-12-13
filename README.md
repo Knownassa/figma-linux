@@ -3,24 +3,17 @@
   Figma Desktop for Linux
 </h1>
 
-> [!IMPORTANT]
-> **Archived — no longer maintained as of November 7, 2026.**
->
-> Unfortunately, I no longer have the time to maintain this project. I now work on macOS and Windows, and I no longer have a personal interest in continuing its development.
->
-> There will be no further releases, bug fixes, security updates, or support from me. Existing issues and pull requests will remain available for reference, but I will no longer review or merge contributions here.
->
-> The source, documentation, and existing releases are preserved for reference. The instructions below describe the project before archival; compatibility with future Figma versions is not guaranteed. If you would like to continue development, you are welcome to fork the repository and maintain your own version.
->
-> Thank you to everyone who used the project, reported issues, and contributed fixes.
-
 <p align="center">
   Run the <b>real</b> Figma Desktop app on Linux — not a browser wrapper, not a web app,<br/>
   but the actual Electron-based desktop client with full functionality.
 </p>
 
 <p align="center">
-  <a href="https://github.com/IliyaBrook/figma-linux/releases/latest"><img src="https://img.shields.io/github/v/release/IliyaBrook/figma-linux?style=for-the-badge&label=Release&color=blue" alt="Release" /></a>
+  <img src="assets/screenshot.png" alt="Figma Desktop for Linux with the macOS-style title bar" width="900" />
+</p>
+
+<p align="center">
+  <a href="https://github.com/Knownassa/figma-linux"><img src="https://img.shields.io/badge/Fork%20of-IliyaBrook%2Ffigma--linux-blue?style=for-the-badge&logo=github" alt="Fork of IliyaBrook/figma-linux" /></a>
   &nbsp;
   <img src="https://img.shields.io/badge/Platform-Linux%20x86__64-orange?style=for-the-badge&logo=linux&logoColor=white" alt="Platform" />
   &nbsp;
@@ -29,7 +22,20 @@
   <img src="https://img.shields.io/badge/Package-AppImage%20%7C%20deb%20%7C%20rpm-purple?style=for-the-badge" alt="Packages" />
 </p>
 
-This project extracts the official Figma Desktop Windows installer, patches it for Linux compatibility, and packages it as an **AppImage**, **.deb**, or **.rpm**. You get the real desktop client experience: system tray icon, `figma://` protocol handling, MCP server support, native window frames, local font support, and offline file opening.
+This project extracts the official Figma Desktop Windows installer, patches it for Linux compatibility, and packages it as an **AppImage**, **.deb**, or **.rpm**. You get the real desktop client experience: system tray icon, `figma://` protocol handling, MCP server support, local font support, and offline file opening.
+
+## Status
+
+This is a maintained fork of [IliyaBrook/figma-linux](https://github.com/IliyaBrook/figma-linux), which was archived in November 2026. The build toolchain, the patches, and the packaging are the same; the fork adds the changes below and keeps them tested. Prebuilt binaries are not published here yet — build them locally with `./build.sh`.
+
+### What's different in this fork
+
+| Change | What it does |
+| --- | --- |
+| **macOS-style title bar (default)** | The main window is frameless and the existing caption buttons are restyled as macOS traffic lights inside Figma's own 38 px tab bar, so there is no extra native title row. Drag and edge/corner resizing are restored by `scripts/titlebar-preload.js`. `FIGMA_TITLEBAR=native` restores window-manager decorations. |
+| **Faster warm starts** | Font discovery is persisted and reused instead of re-running `fc-list` every launch, and the launcher no longer spawns `xdg-mime` when the `figma://` handler is already registered. Warm `getFonts()` dropped from 35–40 ms to 8–20 ms with zero scans; the URL-scheme check went from ~81 ms to ~5 ms. See [docs/performance.md](docs/performance.md). |
+| **Window-bounds safety net** | A window restored outside every connected display (monitor unplugged, layout changed, or a compositor whose X screen is smaller than its desktop) is clamped back into a reachable work area instead of opening where it cannot be clicked. |
+| **Tests and notes** | 99 automated tests across the build, launcher, and font pipeline, plus measured performance notes for every startup change. |
 
 ## Why This Exists
 
@@ -48,6 +54,7 @@ Every other "Figma for Linux" project is just a browser window pretending to be 
 | Auto desktop integration                          | Yes                           | Manual           |
 | Allow duplicate tabs (same file in multiple tabs) | Yes                           | No               |
 | Built-in local font helper                        | Yes, no separate agent needed | No               |
+| macOS-style title bar on Linux                    | Yes                           | No               |
 
 ## How It Works
 
@@ -66,16 +73,30 @@ The build script performs a multi-stage pipeline:
 
 ## Installation
 
-### Option 1: Download an Existing AppImage
+### Build and install from source
 
-Existing AppImage, deb, and rpm packages remain available on the [Releases](https://github.com/IliyaBrook/figma-linux/releases) page. These are archived builds and will not receive updates.
+This fork does not publish prebuilt binaries yet. Building produces a single file you can install or run directly:
 
 ```bash
+git clone https://github.com/Knownassa/figma-linux.git
+cd figma-linux
+
+./build.sh --build deb        # or: --build rpm / --build appimage
+```
+
+```bash
+# Debian/Ubuntu
+sudo apt install ./figma-desktop_*.deb
+
+# Fedora/RHEL
+sudo dnf install ./figma-desktop-*.rpm
+
+# Or run the AppImage directly
 chmod +x figma-desktop-*.AppImage
 ./figma-desktop-*.AppImage
 ```
 
-On first launch the AppImage automatically:
+On first AppImage launch the app automatically:
 
 - Creates a `.desktop` entry in `~/.local/share/applications/`
 - Registers itself as the `figma://` URL handler
@@ -89,32 +110,18 @@ The app includes a built-in font helper, so AppImage, deb, and rpm builds expose
 
 This covers the normal font picker and the **Installed by you** flow. If you already run an external helper on that port, this app leaves it alone. You can point the desktop stub at another endpoint with `FIGMA_FONT_AGENT_URL`, disable external agent lookup with `FIGMA_FONT_AGENT_DISABLED=1`, or disable the built-in localhost helper with `FIGMA_BUILTIN_FONT_AGENT_DISABLED=1`.
 
-### Option 2: Build from Source
+Font metadata is cached in `~/.cache/figma-desktop-linux/fonts-cache.json`. The first launch parses every font; later launches reuse the cache while file mtimes are unchanged. Delete the file to force a full rescan, or set `FIGMA_FONT_CACHE_DISABLED=1` to skip the cache entirely.
 
-#### Prerequisites
+### Prerequisites
 
 - **Node.js 22.12+** (or the script installs it locally)
 - **7z** — for extracting the Windows installer (`p7zip-full` on Debian/Ubuntu, `7zip` on Fedora)
 - **ImageMagick** — for icon conversion
 - **wget** — for downloading the installer
 
-AppImage packaging uses SHA-256-verified appimagetool `1.9.1` and Type-2 runtime `20251108`. Building uses extract-and-run and does not require FUSE. Normal AppImage launch uses the bundled static FUSE support and a system `fusermount3` (or compatible `fusermount`) helper, without requiring `libfuse.so.2`. On hosts where FUSE mounting is unavailable, use `APPIMAGE_EXTRACT_AND_RUN=1 ./figma-desktop-<version>-<arch>.AppImage`. This runtime change addresses FUSE-related launch failures; browser selection and `figma://` OAuth callback configuration still need separate verification.
+AppImage packaging uses SHA-256-verified appimagetool `1.9.1` and Type-2 runtime `20251108`. Building uses extract-and-run and does not require FUSE. Normal AppImage launch uses the bundled static FUSE support and a system `fusermount3` (or compatible `fusermount`) helper, without requiring `libfuse.so.2`. On hosts where FUSE mounting is unavailable, use `APPIMAGE_EXTRACT_AND_RUN=1 ./figma-desktop-<version>-<arch>.AppImage`.
 
 > The build script auto-detects missing dependencies and installs them via `apt` (Debian/Ubuntu) or `dnf` (Fedora/RHEL).
-
-#### Build & Run
-
-```bash
-git clone https://github.com/IliyaBrook/figma-linux.git
-cd figma-linux
-
-# Build an AppImage (default)
-./build.sh
-
-# Run it
-chmod +x figma-desktop-*.AppImage
-./figma-desktop-*.AppImage
-```
 
 #### Build Options
 
@@ -133,16 +140,6 @@ chmod +x figma-desktop-*.AppImage
 
 # Keep intermediate build files for debugging
 ./build.sh --clean no
-```
-
-#### Install Packages
-
-```bash
-# Debian/Ubuntu
-sudo apt install ./figma-desktop_*.deb
-
-# Fedora/RHEL
-sudo dnf install ./figma-desktop-*.rpm
 ```
 
 #### Makefile Shortcuts
@@ -183,15 +180,18 @@ This is the same MCP endpoint available in the Windows/macOS clients. You can co
 
 The launcher handles both X11 and Wayland:
 
-| Environment           | Behavior                                     |
-| --------------------- | -------------------------------------------- |
-| **X11**               | Works out of the box                         |
+| Environment           | Behavior                                       |
+| --------------------- | ---------------------------------------------- |
+| **X11**               | Works out of the box                           |
 | **Wayland** (default) | Uses XWayland when available for compatibility |
-| **Wayland** (native)  | Opt-in, or automatic when `DISPLAY` is absent |
+| **Wayland** (native)  | Opt-in, or automatic when `DISPLAY` is absent  |
 
 ```bash
 # Force native Wayland mode
 FIGMA_USE_WAYLAND=1 ./figma-desktop-*.AppImage
+
+# Force XWayland when both are available
+FIGMA_USE_X11=1 ./figma-desktop-*.AppImage
 ```
 
 ### Renderer selection
@@ -211,10 +211,7 @@ FIGMA_RENDERER=hardware ./figma-desktop-*.AppImage  # Electron graphics defaults
 
 Software rendering uses the CPU and can be slower on large designs. GLX presence
 does not guarantee a working GPU driver; `FIGMA_RENDERER=software` also provides
-a manual fallback for driver problems. Native Wayland remains opt-in through
-`FIGMA_USE_WAYLAND=1`, and is selected automatically when a Wayland display exists
-without an X11 `DISPLAY`. `FIGMA_USE_X11=1` explicitly prefers XWayland when both
-backends are available.
+a manual fallback for driver problems.
 
 ### Window chrome
 
@@ -230,6 +227,11 @@ working.
 FIGMA_TITLEBAR=native ./figma-desktop-*.AppImage  # Window-manager frames + in-window menu chevron
 ```
 
+On startup the build also checks the window rectangle Figma saved in
+`~/.config/Figma/settings.json`. If it no longer lands on a connected display,
+the window is moved into the nearest work area, keeping its size, so the app
+never opens off-screen after a monitor change.
+
 ## Extra Features
 
 This build includes enhancements not available in the official Figma Desktop client:
@@ -241,6 +243,19 @@ In the official Figma client, clicking a file that's already open simply switche
 **How to use:** Right-click the Figma icon in the system tray and check **"Allow Duplicate Tabs"**. Now clicking any file (from Home, Starred, Recents, or anywhere) will always open it in a new tab, even if it's already open. Uncheck to restore the default behavior.
 
 This is useful when you need to view different pages or sections of the same file simultaneously.
+
+## Performance
+
+Startup work is measured before and after every change; the method and numbers live in [docs/performance.md](docs/performance.md). Current results on the development machine (397 font files, warm cache):
+
+| Measurement | Before | After |
+| --- | --- | --- |
+| Warm `getFonts()` in a fresh process | 35–40 ms, 1 `fc-list` scan | **8–20 ms (median ~11), 0 scans** |
+| `getFontsModifiedAt()` | ~30 ms | **~8 ms** |
+| Font query in the packaged app (fresh profile) | 442 ms cold | **27 ms warm** |
+| `figma://` handler check before Electron starts | ~81 ms | **~5 ms** |
+
+Set `FIGMA_TIMING=1` to write `[timing]` markers (app-ready, window, DOM ready, load, first paint) to `~/.cache/figma-desktop-linux/launcher.log` and compare your own runs.
 
 ## Debugging
 
@@ -275,13 +290,15 @@ figma-desktop-linux/
   Makefile                          # Build/run shortcuts
   figma-version-tool.sh             # Compare RELEASES vs FigmaSetup.exe versions
   scripts/
-    frame-fix-wrapper.js            # BrowserWindow monkey-patch for native frames
+    frame-fix-wrapper.js            # BrowserWindow patches: chrome, bounds, UA, menus
+    titlebar-preload.js             # macOS title bar drag + edge/corner resize
     figma-native-stub.js            # JS stubs for Windows/macOS native modules
-    font-enum/                      # Pure JS local/system font scanner + parser
+    font-enum/                      # Pure JS local/system font scanner + parser + cache
     launcher-common.sh              # Shared X11/Wayland detection logic
     build-appimage.sh               # AppImage packaging
     build-deb-package.sh            # Debian packaging
     build-rpm-package.sh            # RPM packaging
+  docs/performance.md               # Measured startup work, before/after
   .github/workflows/
     font-enum-tests.yml             # Unit tests for the local font implementation
     global-workflows.yml            # Telegram, stale issue, and issue triage workflows
@@ -289,7 +306,7 @@ figma-desktop-linux/
 
 ### What Gets Patched
 
-- **Window shell** — forces native frames, hides the Windows caption buttons, keeps the menu bar hidden by default, and fixes stale content bounds after Linux tiling/maximize events.
+- **Window shell** — frameless macOS-style chrome, hidden menu bar, Windows caption buttons restyled as traffic lights, stale content bounds fixed after Linux tiling/maximize events.
 - **Native modules** — redirects `bindings.node` and `desktop_rust.node` imports to `figma-native-stub.js`, including the `bindings_worker.js` utility process used for font enumeration.
 - **Local fonts** — starts a built-in localhost helper at `127.0.0.1:44950` with `/figma/version`, `/figma/font-files`, and `/figma/font-file`, backed by the pure JS scanner in `scripts/font-enum/`.
 - **Linux argument handling** — rewrites `handleCommandLineArgs` so `figma://` URLs and file paths are found even when Electron inserts Linux launcher flags before the app path.
@@ -302,6 +319,7 @@ figma-desktop-linux/
 - **No eyedropper tool** — Requires native screen capture (`bindings.node`), which is stubbed.
 - **x86_64 only** — Figma's Windows installer is x86_64-only.
 - **Font preview endpoint is not implemented** — Fonts load through the built-in helper, but `/figma/font-preview` currently returns 404.
+- **Some compositors mishandle multi-monitor XWayland** — On Cutefish (and a few other compositors), the XWayland screen can cover only one monitor while the desktop spans both. Windows moved to the other monitor then render but stop receiving clicks and the pointer falls back to the root “X” cursor. This affects every X11/XWayland app, not just Figma. The startup bounds check keeps Figma usable, and `FIGMA_USE_WAYLAND=1` runs the app natively on Wayland, where every connected monitor accepts input.
 
 ## License
 
