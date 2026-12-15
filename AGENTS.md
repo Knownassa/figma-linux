@@ -131,12 +131,14 @@ Build output (never commit): `build/`, `*.AppImage`, `*.deb`, `*.rpm`,
 ### `scripts/frame-fix-wrapper.js`
 Intercepts `Module.prototype.require('electron')` and returns a `Proxy`:
 
-- `BrowserWindow` subclass: the default `macos` mode (plus `cutefish` and
-  `system`) creates the main and detached windows frameless (detected by
-  `titleBarStyle` in the original options) and keeps `autoHideMenuBar:true`;
-  `native` forces `frame:true` and deletes custom titlebar options. The
-  Apple-like traffic-light/rounded-bar look is the default on every desktop;
-  `FIGMA_TITLEBAR` overrides it (`system|cutefish|native`).
+- `BrowserWindow` subclass: the default `cutefish` mode (plus `macos`, a
+  same-look alias, and `system`) creates the main and detached windows frameless
+  (detected by `titleBarStyle` in the original options) and keeps
+  `autoHideMenuBar:true`; `native` forces `frame:true` and deletes custom
+  titlebar options. The CutefishOS traffic-light/rounded-bar look (fixed left
+  dots, ignoring host GTK layout) is the default on every desktop, even non-
+  Cutefish OSes; `FIGMA_TITLEBAR` overrides it (`system|native`, plus the
+  `macos` alias).
 - Spoofs a **Windows User-Agent** on web contents (enables desktop/local-font
   flows).
 - Clamps restored window bounds that no longer land on any display (monitor
@@ -150,11 +152,12 @@ Intercepts `Module.prototype.require('electron')` and returns a `Proxy`:
 - Intercepts `Menu.setApplicationMenu` to keep the bar hidden.
 - In all custom modes, injects the title-bar CSS into `shell.html` on
   `dom-ready`, registers `scripts/titlebar-preload.js` for the default session,
-  and handles the preload's window move/resize/maximize IPC. `system` and
-  `cutefish` build the stylesheet from `scripts/titlebar-layout.js`; default
-  `macos` uses fixed left traffic lights (`style: 'dots'`, `DOT_METRICS`:
-  red/yellow/green dots, glyph on hover) and does not run GTK layout discovery.
-  The sheet is re-inserted when `nativeTheme` reports a theme change. All custom
+  and handles the preload's window move/resize/maximize IPC. `system` builds
+  the stylesheet from `scripts/titlebar-layout.js`; default `cutefish` (and its
+  `macos` alias) uses fixed left traffic lights (`style: 'dots'`,
+  `DOT_METRICS`: red/yellow/green dots, glyph on hover) and does not run GTK
+  layout discovery, so the app looks the same on every OS. The sheet is
+  re-inserted when `nativeTheme` reports a theme change. All custom
   modes prepend `barBackgroundCss()` and `html,body{overflow:hidden!important}`
   so the expanded full-window shell view never shows a document scrollbar: the
   shell view is created with a transparent background
@@ -175,7 +178,7 @@ next to it in `app.asar` by `build.sh`:
 - `buildControlCss` — `style: 'glyph'` builds desktop-style controls
   (transparent at rest, 16 px glyphs recoloured via `svg *` because Figma
   hard-codes `fill="#000"`, hover circle, red close hover), while
-  `style: 'dots'` builds the default Apple/Cutefish traffic lights
+  `style: 'dots'` builds the default CutefishOS traffic lights
   (`DOT_COLORS`: red/yellow/green, glyph on hover). Both dim when unfocused,
   hide in fullscreen, and pad the tab list only on the sides that carry buttons.
 - `dragSegments` — the gaps between controls, returned as `[start, end]` pixel
@@ -191,9 +194,10 @@ window is native Wayland):
 - Adds 5 px-inset resize handles (edges + bottom corners) because Chromium
   swallows the outermost pixels of a frameless window; resizing is applied with
   `win.setBounds`.
-- Adds drag strips only in the gaps around the window controls (the 80 px
-  traffic-light zone in macOS mode, or the desktop's own control slots in
-  system mode), so the buttons themselves keep receiving clicks. Window move via
+- Adds drag strips only in the gaps around the window controls (the 76 px
+  CutefishOS traffic-light zone in the default cutefish/macos modes, or the
+  desktop's own control slots in system mode), so the buttons themselves keep
+  receiving clicks. Window move via
   `win.setPosition`, double-click toggles maximize.
 - Native Wayland: `setPosition`/`setBounds` only apply size, so the strip
   becomes a `-webkit-app-region: drag` region (Chromium calls
@@ -252,7 +256,7 @@ window is native Wayland):
 | `FIGMA_USE_WAYLAND=1` | Force native Wayland |
 | `FIGMA_USE_X11=1` | Force X11/XWayland even if Wayland opt-in |
 | `FIGMA_RENDERER=auto\|hardware\|software` | Graphics mode selection |
-| `FIGMA_TITLEBAR=macos\|cutefish\|system\|native` | Window chrome: `macos` (default) = Apple-like rounded title bar with red/yellow/green traffic-light dots on the left, used on every desktop and fixed regardless of GTK layout; `cutefish` = the same dots placed per GTK `gtk-decoration-layout`; `system` = frameless desktop-style glyph buttons matching GTK layout and theme; `native` = window-manager decorations and hidden Figma caption buttons |
+| `FIGMA_TITLEBAR=cutefish\|macos\|system\|native` | Window chrome: `cutefish` (default) = CutefishOS-style rounded title bar with red/yellow/green traffic-light dots on the left, used on every desktop even non-Cutefish OSes and fixed regardless of host GTK layout; `macos` = alias for the same fixed dots; `system` = frameless desktop-style glyph buttons matching GTK layout and theme; `native` = window-manager decorations and hidden Figma caption buttons |
 | `FIGMA_ELECTRON_VERSION` | Override detected Electron version |
 | `FIGMA_ASAR_VERSION` | Override `@electron/asar` version (default 4.2.0) |
 | `FIGMA_FONT_CACHE_FILE` | Override persistent font-metadata cache path |
@@ -453,18 +457,18 @@ Objective: make the Linux build look and behave like the official desktop
 client (Windows/macOS), not a compromised approximation.
 
 Current state / candidates:
-- **Done: one Apple-like title bar on every desktop (`FIGMA_TITLEBAR=macos`,
-  default)**. The main and detached windows are created frameless; the
-  pre-existing caption button IDs (`#__CLOSE_CAPTION_BUTTON__`,
-  `#__MINIMIZE_CAPTION_BUTTON__`, `#__MAXIMIZE_CAPTION_BUTTON__`) are restyled
-  at runtime inside Figma's own 38 px tab bar, and the menu chevron is hidden.
-  By default the controls are 12 px red/yellow/green traffic-light dots on the
-  left (glyph on hover, dimmed when unfocused, hidden in fullscreen) with
-  Figma's rounded tabs, regardless of the OS/desktop, so the app always looks
-  the same (Apple-like) everywhere. Only the gaps between controls become drag
+- **Done: one CutefishOS-style title bar on every desktop
+  (`FIGMA_TITLEBAR=cutefish`, default; `macos` alias)**. The main and detached
+  windows are created frameless; the pre-existing caption button IDs
+  (`#__CLOSE_CAPTION_BUTTON__`, `#__MINIMIZE_CAPTION_BUTTON__`,
+  `#__MAXIMIZE_CAPTION_BUTTON__`) are restyled at runtime inside Figma's own
+  38 px tab bar, and the menu chevron is hidden. By default the controls are
+  12 px red/yellow/green traffic-light dots on the left (glyph on hover,
+  dimmed when unfocused, hidden in fullscreen) with Figma's rounded tabs,
+  regardless of the OS/desktop or its GTK layout, so the app always looks the
+  same (CutefishOS-style) everywhere. Only the gaps between controls become drag
   strips, so the buttons stay clickable. Structural/ID selectors only (no
   hashed class names).
-  `FIGMA_TITLEBAR=cutefish` places the same dots per GTK layout;
   `FIGMA_TITLEBAR=system` gives desktop-style glyph controls (24 px hit targets,
   order/side from GTK `gtk-decoration-layout`, 16 px glyphs recoloured through
   `svg *` because Figma hard-codes `fill="#000"`, hover circle, red close on

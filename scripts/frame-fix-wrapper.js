@@ -169,23 +169,25 @@ function sanitizeInitialBounds(options) {
 // resizing and tab-bar dragging.
 //
 // Modes (FIGMA_TITLEBAR):
-//   macos (default)  - fixed macOS-style traffic lights on the left; the
-//                      Apple-like look is used on every desktop by default.
-//   cutefish         - traffic-light dots placed per gtk-decoration-layout.
-//   system           - buttons look like the desktop's: order/side from GTK's
-//                      gtk-decoration-layout, theme-appropriate colours.
-//   native           - no custom chrome; the WM draws its own decorations.
+//   cutefish (default) - CutefishOS look on every desktop: rounded tab bar with
+//                        red/yellow/green traffic-light dots on the left,
+//                        regardless of the host OS/GTK layout.
+//   macos              - alias for the same fixed left traffic-light dots.
+//   system             - buttons look like the desktop's: order/side from GTK's
+//                        gtk-decoration-layout, theme-appropriate colours.
+//   native             - no custom chrome; the WM draws its own decorations.
 const TITLEBAR_ENV = process.env.FIGMA_TITLEBAR;
 const TITLEBAR_MODE =
 	TITLEBAR_ENV === 'native' || TITLEBAR_ENV === 'macos' || TITLEBAR_ENV === 'cutefish' || TITLEBAR_ENV === 'system'
 		? TITLEBAR_ENV
-		: 'macos';
-// Style handed to titlebar-layout: coloured dots (macOS/Cutefish look) or
+		: 'cutefish';
+// Style handed to titlebar-layout: coloured dots (Cutefish/macOS look) or
 // desktop-style glyph buttons (system).
 const CONTROL_STYLE = TITLEBAR_MODE === 'macos' || TITLEBAR_MODE === 'cutefish' ? 'dots' : 'glyph';
-const FIXED_MAC_CONTROLS = { left: ['close', 'minimize', 'maximize'], right: [] };
-// GTK layout discovery is only needed when the controls follow the desktop.
-const USES_DESKTOP_LAYOUT = TITLEBAR_MODE === 'system' || TITLEBAR_MODE === 'cutefish';
+const FIXED_DOTS_CONTROLS = { left: ['close', 'minimize', 'maximize'], right: [] };
+// GTK layout discovery is only needed for system mode; Cutefish/macOS always
+// keep the CutefishOS left-hand dots so the app looks identical on any OS.
+const USES_DESKTOP_LAYOUT = TITLEBAR_MODE === 'system';
 const CUSTOM_CHROME = TITLEBAR_MODE !== 'native';
 
 // Whether the window runs natively on Wayland (set when the electron module is
@@ -219,7 +221,7 @@ if (titlebarLayout && USES_DESKTOP_LAYOUT) {
 // shell.html. All selectors are IDs/roles that have been stable across Figma
 // releases; hashed class names are deliberately avoided.
 const MAC_TITLEBAR_CSS = `
-div[role="tablist"]{padding-left:80px!important}
+div[role="tablist"]{padding-left:76px!important}
 #__MENU_CAPTION_BUTTON__{display:none!important}
 html body #__CLOSE_CAPTION_BUTTON__,
 html body #__MINIMIZE_CAPTION_BUTTON__,
@@ -477,7 +479,7 @@ const shellTitlebarContents = new Set();
 // Geometry (in px) that the tab bar must reserve for the window controls. The
 // preload uses the same numbers for its drag strips, so the two never disagree.
 function activeControls() {
-	if (TITLEBAR_MODE === 'macos') return FIXED_MAC_CONTROLS;
+	if (TITLEBAR_MODE === 'cutefish' || TITLEBAR_MODE === 'macos') return FIXED_DOTS_CONTROLS;
 	if (!titlebarLayout) return null;
 	return desktopControls || titlebarLayout.DEFAULT_CONTROLS;
 }
@@ -485,8 +487,8 @@ function activeControls() {
 function controlGeometry() {
 	const empty = { left: 0, right: 0, drag: { left: [], right: [] } };
 	if (!titlebarLayout) {
-		if (TITLEBAR_MODE === 'macos') {
-			return { left: 80, right: 0, drag: { left: [[0, 80]], right: [] } };
+		if (TITLEBAR_MODE === 'cutefish' || TITLEBAR_MODE === 'macos') {
+			return { left: 76, right: 0, drag: { left: [[0, 12], [24, 32], [44, 52], [64, 76]], right: [] } };
 		}
 		return empty;
 	}
@@ -526,7 +528,7 @@ function shellTitlebarCss() {
 	// overflowing popover would otherwise put a scrollbar at the window bottom.
 	const base = `${barBackgroundCss(dark)}\nhtml,body{overflow:hidden!important}`;
 	if (!titlebarLayout) {
-		return TITLEBAR_MODE === 'macos' ? `${base}\n${MAC_TITLEBAR_CSS}` : null;
+		return TITLEBAR_MODE === 'cutefish' || TITLEBAR_MODE === 'macos' ? `${base}\n${MAC_TITLEBAR_CSS}` : null;
 	}
 	const controls = activeControls();
 	if (!controls) return null;
