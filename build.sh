@@ -891,6 +891,28 @@ console.log('Duplicate tabs patch applied (' + patched + '/5 patches)');
 			echo "Warning: could not find win32 platform check in $shell_js"
 		fi
 
+		# The tab-list dropdown opens at the top-right of the tab bar. On
+		# non-macOS Figma centres the ~296 px panel under that button, which
+		# sits at the far right edge once the Windows caption buttons are
+		# hidden: the panel extends past the window and makes the expanded
+		# shell view horizontally scrollable. Right-align it, as macOS does,
+		# so it stays inside the window.
+		node - "$shell_js" <<'NODE'
+const fs = require('fs');
+const file = process.argv[2];
+let code = fs.readFileSync(file, 'utf8');
+const re = /placement:([A-Za-z_$][\w$]*)\?"bottom-end":"bottom"/;
+if (re.test(code)) {
+  code = code.replace(re, 'placement:"bottom-end"');
+  fs.writeFileSync(file, code);
+  console.log('Patched desktop_shell.js: right-aligned tab-list dropdown');
+} else if (code.includes('placement:"bottom-end"')) {
+  console.log('desktop_shell.js: tab-list dropdown already right-aligned');
+} else {
+  console.warn('Warning: tab-list dropdown placement pattern not found');
+}
+NODE
+
 		echo "Patched $shell_js"
 	fi
 

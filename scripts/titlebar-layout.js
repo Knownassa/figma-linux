@@ -1,6 +1,7 @@
 'use strict';
 
-// Window-control discovery and styling for FIGMA_TITLEBAR=system (the default).
+// Window-control discovery and styling for FIGMA_TITLEBAR=system|cutefish
+// (the default is always the fixed Apple-like dots look in macos mode).
 //
 // Figma's shell paints its own caption buttons on Linux. To make them look and
 // sit like the desktop's controls we need two facts:

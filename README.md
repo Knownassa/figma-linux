@@ -32,10 +32,10 @@ This is a maintained fork of [IliyaBrook/figma-linux](https://github.com/IliyaBr
 
 | Change | What it does |
 | --- | --- |
-| **One title bar, desktop-native controls (default)** | The main window is frameless and the existing caption buttons are restyled inside Figma's own 38 px tab bar, so there is no extra native title row. On Cutefish OS the controls are traffic-light dots (red/yellow/green, glyph on hover); elsewhere they are desktop-style glyph buttons. Button order and side follow your desktop's GTK `gtk-decoration-layout`, and the palette follows the dark/light theme (hover circle, red close). Drag and edge/corner resizing are restored by `scripts/titlebar-preload.js`. `FIGMA_TITLEBAR=macos` gives the macOS traffic lights instead; `native` restores window-manager decorations. |
+| **One title bar, Apple-style traffic lights on every desktop (default)** | The main window is frameless and the existing caption buttons are restyled inside Figma's own 38 px tab bar, so there is no extra native title row. The default look is the macOS/Cutefish-style rounded title bar with red/yellow/green traffic-light dots on the left (glyph on hover) and rounded tabs, on every Linux desktop. Drag and edge/corner resizing are restored by `scripts/titlebar-preload.js`. `FIGMA_TITLEBAR=cutefish` places the dots per GTK layout, `system` uses desktop-style glyph buttons matching `gtk-decoration-layout`, and `native` restores window-manager decorations. |
 | **Faster warm starts** | Font discovery is persisted and reused instead of re-running `fc-list` every launch, and the launcher no longer spawns `xdg-mime` when the `figma://` handler is already registered. Warm `getFonts()` dropped from 35–40 ms to 8–20 ms with zero scans; the URL-scheme check went from ~81 ms to ~5 ms. See [docs/performance.md](docs/performance.md). |
 | **Window-bounds safety net** | A window restored outside every connected display (monitor unplugged, layout changed, or a compositor whose X screen is smaller than its desktop) is clamped back into a reachable work area instead of opening where it cannot be clicked. |
-| **Tests and notes** | 99 automated tests across the build, launcher, and font pipeline, plus measured performance notes for every startup change. |
+| **Tests and notes** | 130 automated tests across the build, launcher, title bar, and font pipeline, plus measured performance notes for every startup change. |
 
 ## Why This Exists
 
@@ -62,7 +62,7 @@ The build script performs a multi-stage pipeline:
 
 1. **Extract** — Downloads (or uses a local copy of) `FigmaSetup.exe`, unpacks the Squirrel/NuGet package to reach `app.asar`
 2. **Patch** — Applies Linux-specific fixes:
-   - Uses a frameless window with one title bar whose controls match the desktop; `FIGMA_TITLEBAR=macos|native` switches to traffic lights or window-manager frames
+   - Uses a frameless window with one title bar whose default look is macOS-style traffic-light dots and rounded tabs on every desktop; `FIGMA_TITLEBAR=system|cutefish|native` switches to desktop glyph buttons, layout-placed dots, or window-manager frames
    - Stubs Windows/macOS native modules (`bindings.node`, `desktop_rust.node`) with JS equivalents
    - Spoofs the renderer User-Agent as Windows so Figma enables the desktop/local font flows
    - Starts a built-in Linux font helper and scans system/user font directories
@@ -262,22 +262,26 @@ The window keeps a single 38 px title bar: the app window is frameless and
 Figma's own caption buttons are restyled inside its tab bar, so there is no
 extra native title row.
 
-By default the controls follow your desktop. Button order and side come from
-GTK's `gtk-decoration-layout` (for example `close,minimize,maximize:` puts them
-on the left, `:minimize,maximize,close` on the right), and the colours follow
-the dark/light theme — transparent at rest, a subtle hover circle, red close on
-hover, dimmed when the window is unfocused, hidden in fullscreen. Desktops that
-set no layout get right-hand minimize/maximize/close. Only the gaps between the
-buttons are used for window dragging, so the buttons stay clickable. Window
-dragging and edge resizing are handled by the build. The tab-bar menu chevron is
-hidden; the application menu is still installed and is shown by desktops that
-provide a global application menu (e.g. Cutefish's panel), and Figma's own
-in-app menu and keyboard shortcuts keep working.
+By default the window uses the same Apple-like look on every Linux desktop:
+red/yellow/green traffic-light dots on the left (glyph on hover), dimmed when
+the window is unfocused, hidden in fullscreen, with Figma's rounded tabs and a
+single 38 px title bar. Only the gaps between the dots are used for window
+dragging, so the dots stay clickable. Window dragging and edge resizing are
+handled by the build. The tab-bar menu chevron is hidden; the application menu
+is still installed and is shown by desktops that provide a global application
+menu (e.g. Cutefish's panel), and Figma's own in-app menu and keyboard shortcuts
+keep working.
+
+If you prefer controls that follow your desktop instead, `FIGMA_TITLEBAR=system`
+derives button order and side from GTK's `gtk-decoration-layout` and uses
+desktop-style glyph buttons (transparent at rest, hover circle, red close on
+hover, dimmed when unfocused, hidden in fullscreen); `cutefish` places the
+coloured dots per that same layout.
 
 ```bash
-FIGMA_TITLEBAR=cutefish ./figma-desktop-*.AppImage # Coloured traffic-light dots, placed per your GTK layout (default on Cutefish OS)
-FIGMA_TITLEBAR=macos ./figma-desktop-*.AppImage  # Fixed macOS traffic lights on the left
-FIGMA_TITLEBAR=native ./figma-desktop-*.AppImage # Window-manager frames + in-window menu chevron
+FIGMA_TITLEBAR=system ./figma-desktop-*.AppImage   # Desktop-style glyph buttons placed per your GTK layout
+FIGMA_TITLEBAR=cutefish ./figma-desktop-*.AppImage # Coloured traffic-light dots placed per your GTK layout
+FIGMA_TITLEBAR=native ./figma-desktop-*.AppImage   # Window-manager frames + in-window menu chevron
 ```
 
 On startup the build also checks the window rectangle Figma saved in

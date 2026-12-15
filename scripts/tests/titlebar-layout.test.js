@@ -220,6 +220,21 @@ test('dots style draws coloured traffic lights at the layout side', () => {
 	assert.match(out.css, /left:52px!important/);
 });
 
+test('default macOS dots geometry reserves 76 px and drags in the gaps', () => {
+	const controls = { left: ['close', 'minimize', 'maximize'], right: [] };
+	const metrics = layout.metricsFor('dots');
+	assert.deepEqual(layout.reservedFor(controls, metrics), { left: 76, right: 0 });
+	assert.deepEqual(layout.dragSegments(controls, metrics).left, [
+		[0, 12],
+		[24, 32],
+		[44, 52],
+		[64, 76],
+	]);
+	const out = layout.buildControlCss(controls, { dark: true, style: 'dots' });
+	assert.deepEqual(out.reserved, { left: 76, right: 0 });
+	assert.match(out.css, /div\[role="tablist"\]\{padding-left:76px!important;\}/);
+});
+
 test('dots style mirrors to the right edge with close nearest the corner', () => {
 	const layout = require('../titlebar-layout.js');
 	const out = layout.buildControlCss(

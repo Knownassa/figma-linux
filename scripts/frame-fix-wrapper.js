@@ -169,26 +169,23 @@ function sanitizeInitialBounds(options) {
 // resizing and tab-bar dragging.
 //
 // Modes (FIGMA_TITLEBAR):
-//   system (default) - buttons look like the desktop's: order/side from GTK's
+//   macos (default)  - fixed macOS-style traffic lights on the left; the
+//                      Apple-like look is used on every desktop by default.
+//   cutefish         - traffic-light dots placed per gtk-decoration-layout.
+//   system           - buttons look like the desktop's: order/side from GTK's
 //                      gtk-decoration-layout, theme-appropriate colours.
-//   cutefish         - traffic-light dots placed per gtk-decoration-layout
-//                      (default on Cutefish OS).
-//   macos            - fixed macOS traffic lights on the left.
 //   native           - no custom chrome; the WM draws its own decorations.
 const TITLEBAR_ENV = process.env.FIGMA_TITLEBAR;
-// Cutefish OS draws macOS-style traffic lights; default to them there so the
-// app matches the rest of the desktop. FIGMA_TITLEBAR always wins.
-const IS_CUTEFISH = /cutefish/i.test(
-	`${process.env.XDG_CURRENT_DESKTOP || ''}:${process.env.DESKTOP_SESSION || ''}`
-);
 const TITLEBAR_MODE =
 	TITLEBAR_ENV === 'native' || TITLEBAR_ENV === 'macos' || TITLEBAR_ENV === 'cutefish' || TITLEBAR_ENV === 'system'
 		? TITLEBAR_ENV
-		: IS_CUTEFISH
-			? 'cutefish'
-			: 'system';
-// Style handed to titlebar-layout: coloured dots (cutefish) or desktop glyph buttons.
-const CONTROL_STYLE = TITLEBAR_MODE === 'cutefish' ? 'dots' : 'glyph';
+		: 'macos';
+// Style handed to titlebar-layout: coloured dots (macOS/Cutefish look) or
+// desktop-style glyph buttons (system).
+const CONTROL_STYLE = TITLEBAR_MODE === 'macos' || TITLEBAR_MODE === 'cutefish' ? 'dots' : 'glyph';
+const FIXED_MAC_CONTROLS = { left: ['close', 'minimize', 'maximize'], right: [] };
+// GTK layout discovery is only needed when the controls follow the desktop.
+const USES_DESKTOP_LAYOUT = TITLEBAR_MODE === 'system' || TITLEBAR_MODE === 'cutefish';
 const CUSTOM_CHROME = TITLEBAR_MODE !== 'native';
 
 // Whether the window runs natively on Wayland (set when the electron module is
@@ -209,7 +206,7 @@ const titlebarLayout = (() => {
 })();
 
 let desktopControls = null;
-if (titlebarLayout) {
+if (titlebarLayout && USES_DESKTOP_LAYOUT) {
 	try {
 		desktopControls = titlebarLayout.resolveControls({ useGsettings: false });
 	} catch (_err) {
@@ -479,21 +476,23 @@ const shellTitlebarContents = new Set();
 
 // Geometry (in px) that the tab bar must reserve for the window controls. The
 // preload uses the same numbers for its drag strips, so the two never disagree.
+function activeControls() {
+	if (TITLEBAR_MODE === 'macos') return FIXED_MAC_CONTROLS;
+	if (!titlebarLayout) return null;
+	return desktopControls || titlebarLayout.DEFAULT_CONTROLS;
+}
+
 function controlGeometry() {
 	const empty = { left: 0, right: 0, drag: { left: [], right: [] } };
-	if (TITLEBAR_MODE === 'macos') {
-		// 12 px lights at x = 12/32/52 inside the 80 px traffic-light zone.
-		const drag = titlebarLayout
-			? titlebarLayout.dragSegments(
-					{ left: ['close', 'minimize', 'maximize'], right: [] },
-					{ button: 12, gap: 8, margin: 12, span: 80 }
-				)
-			: { left: [[0, 80]], right: [] };
-		return { left: 80, right: 0, drag };
+	if (!titlebarLayout) {
+		if (TITLEBAR_MODE === 'macos') {
+			return { left: 80, right: 0, drag: { left: [[0, 80]], right: [] } };
+		}
+		return empty;
 	}
-	if (!titlebarLayout) return empty;
 	try {
-		const controls = desktopControls || titlebarLayout.DEFAULT_CONTROLS;
+		const controls = activeControls();
+		if (!controls) return empty;
 		const metrics = titlebarLayout.metricsFor(CONTROL_STYLE);
 		return {
 			...titlebarLayout.reservedFor(controls, metrics),
@@ -522,11 +521,17 @@ function shellTitlebarCss() {
 	const dark = electronModule && electronModule.nativeTheme
 		? electronModule.nativeTheme.shouldUseDarkColors !== false
 		: true;
-	if (TITLEBAR_MODE === 'macos') return `${barBackgroundCss(dark)}\n${MAC_TITLEBAR_CSS}`;
-	if (!titlebarLayout) return null;
-	const controls = desktopControls || titlebarLayout.DEFAULT_CONTROLS;
+	// The shell page must never show document scrollbars. When the tab-list
+	// menu opens, Figma expands the shell view to the whole window; any
+	// overflowing popover would otherwise put a scrollbar at the window bottom.
+	const base = `${barBackgroundCss(dark)}\nhtml,body{overflow:hidden!important}`;
+	if (!titlebarLayout) {
+		return TITLEBAR_MODE === 'macos' ? `${base}\n${MAC_TITLEBAR_CSS}` : null;
+	}
+	const controls = activeControls();
+	if (!controls) return null;
 	const controlCss = titlebarLayout.buildControlCss(controls, { dark, style: CONTROL_STYLE }).css;
-	return `${barBackgroundCss(dark)}\n${controlCss}`;
+	return `${base}\n${controlCss}`;
 }
 
 // insertCSS returns a key; keep it so a theme change (or the async gsettings
@@ -774,7 +779,7 @@ Module.prototype.require = function(id) {
 				// GNOME stores the decoration layout in dconf only. Resolve it in
 				// the background (never blocking startup) and restyle the shell
 				// once it arrives.
-				if (CUSTOM_CHROME && TITLEBAR_MODE !== 'macos' && titlebarLayout && !desktopControls) {
+				if (CUSTOM_CHROME && USES_DESKTOP_LAYOUT && titlebarLayout && !desktopControls) {
 					titlebarLayout.resolveControlsAsync((resolved) => {
 						if (!resolved) return;
 						desktopControls = resolved;
