@@ -89,7 +89,7 @@ Grab the package for your distro from the [Releases page](https://github.com/Kno
 sha256sum -c SHA256SUMS --ignore-missing
 ```
 
-All packages are **x86_64 only** (Figma's Windows installer is x64-only). Release packages are built by the [release workflow](.github/workflows/release.yml) from the official Figma installer with this repository's patches. Figma itself remains Figma, Inc.'s software. Maintainers can publish a new release from the Actions tab (**build release packages** → *Run workflow*).
+All packages are **x86_64 only** (Figma's Windows installer is x64-only). Release packages are built by the [release workflow](.github/workflows/release.yml) from the official Figma installer with this repository's patches. Figma itself remains Figma, Inc.'s software. Maintainers can publish a new release from the Actions tab (**build release packages** → *Run workflow*); set the optional `tag` input (for example `126.13.5-2`) to publish a fork revision when Figma's version number itself has not changed.
 
 ### Build and install from source
 

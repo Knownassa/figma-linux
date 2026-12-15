@@ -436,10 +436,12 @@ test('persistent discovery rescans when a font is added or removed', () => {
 		assert.equal(fontEnum._internal.getDiscoveryCount(), 1, 'new files force a rescan');
 		assert.equal(afterAdd[b][0].family, 'B');
 
-		// Remove it again: also a directory change.
+		// Remove it again: also a directory change. Use a distinct future
+		// timestamp so this cannot collide with the previous bump within the
+		// same clock tick.
 		fontEnum._internal.resetCacheForTests();
 		fs.unlinkSync(b);
-		bumpDirMtime(dir);
+		bumpDirMtime(dir, 120000);
 		const afterRemove = JSON.parse(fontEnum.getFonts({ directories: [dir], cacheFile }));
 		assert.equal(fontEnum._internal.getDiscoveryCount(), 1, 'deletions force a rescan');
 		assert.deepEqual(Object.keys(afterRemove), [a]);
