@@ -189,6 +189,16 @@ const FIXED_DOTS_CONTROLS = { left: ['close', 'minimize', 'maximize'], right: []
 // keep the CutefishOS left-hand dots so the app looks identical on any OS.
 const USES_DESKTOP_LAYOUT = TITLEBAR_MODE === 'system';
 const CUSTOM_CHROME = TITLEBAR_MODE !== 'native';
+// Rounded outer window corners, matching the CutefishOS compositor look on
+// desktops whose WM does not round frameless windows. 0 disables the shape.
+// 12 px matches the CutefishOS window outline at 1x.
+const WINDOW_CORNER_RADIUS = (() => {
+	const raw = process.env.FIGMA_WINDOW_RADIUS;
+	if (raw === undefined || raw === '') return 12;
+	const value = Number.parseInt(raw, 10);
+	if (!Number.isFinite(value)) return 12;
+	return Math.max(0, Math.min(40, value));
+})();
 
 // Whether the window runs natively on Wayland (set when the electron module is
 // intercepted). Used to pick the drag/resize strategy in the preload.
@@ -517,6 +527,91 @@ function barBackgroundCss(dark) {
 		`background-color:var(--color-bg-toolbar,${fallback});`,
 		'z-index:-1;pointer-events:none}',
 	].join('');
+}
+
+// Electron can clip a window to an arbitrary rectangle list (X11 and Windows).
+// Use it to give the frameless app the same rounded outer corners that the
+// CutefishOS compositor draws, so other desktops look identical. The shape is
+// reapplied after every geometry change because it is expressed in window
+// coordinates. On platforms/compositors that do not implement setShape the
+// call is a harmless no-op.
+const windowShapeTimers = new WeakMap();
+let windowShapeLogged = false;
+let windowShapeWarningLogged = false;
+
+function applyRoundedWindowShape(win) {
+	if (!win || win.isDestroyed() || !CUSTOM_CHROME) return;
+	// Native Wayland has no window-region API; the compositor owns the
+	// outline there. The launcher defaults to XWayland, where shaping works.
+	if (NATIVE_WAYLAND) return;
+	let width;
+	let height;
+	let maximized = false;
+	let fullscreen = false;
+	try {
+		[width, height] = win.getSize();
+		maximized = win.isMaximized();
+		fullscreen = win.isFullScreen();
+	} catch (_err) {
+		return;
+	}
+	if (width < 2 || height < 2) return;
+	// Some window managers do not report the maximized state promptly (or at
+	// all); treat a window that fills its display's work area as maximized so
+	// maximized windows keep square corners like the CutefishOS compositor.
+	if (!maximized && !fullscreen && electronModule && electronModule.screen) {
+		try {
+			const bounds = win.getBounds();
+			const area = electronModule.screen.getDisplayMatching(bounds).workArea;
+			if (
+				area &&
+				bounds.x <= area.x + 2 &&
+				bounds.y <= area.y + 2 &&
+				bounds.x + bounds.width >= area.x + area.width - 2 &&
+				bounds.y + bounds.height >= area.y + area.height - 2
+			) {
+				maximized = true;
+			}
+		} catch (_err) {
+			// Fall back to the explicit maximize flag.
+		}
+	}
+	const full = [{ x: 0, y: 0, width, height }];
+	let rects = full;
+	if (WINDOW_CORNER_RADIUS > 0 && !fullscreen && !maximized) {
+		try {
+			rects = titlebarLayout && typeof titlebarLayout.roundedWindowRects === 'function'
+				? titlebarLayout.roundedWindowRects(width, height, WINDOW_CORNER_RADIUS)
+				: full;
+		} catch (_err) {
+			rects = full;
+		}
+	}
+	try {
+		win.setShape(rects);
+		if (!windowShapeLogged && rects.length > 1) {
+			windowShapeLogged = true;
+			console.log(`[Frame Fix] Rounded window corners applied (${WINDOW_CORNER_RADIUS}px)`);
+		}
+	} catch (err) {
+		if (!windowShapeWarningLogged) {
+			windowShapeWarningLogged = true;
+			console.log(`[Frame Fix] Rounded window corners unavailable: ${err && err.message}`);
+		}
+	}
+}
+
+function scheduleRoundedWindowShape(win) {
+	if (!win || win.isDestroyed() || !CUSTOM_CHROME) return;
+	const previous = windowShapeTimers.get(win);
+	if (previous) clearTimeout(previous);
+	windowShapeTimers.set(
+		win,
+		setTimeout(() => {
+			windowShapeTimers.delete(win);
+			applyRoundedWindowShape(win);
+		}, 16)
+	);
 }
 
 function shellTitlebarCss() {
@@ -925,6 +1020,15 @@ Module.prototype.require = function(id) {
 							this.on('leave-full-screen', () =>
 								setShellClass(this.__figmaShellContents, 'figma-linux-fullscreen', false)
 							);
+							// Keep the rounded outer outline in sync with the real
+							// window geometry. setShape() is a no-op on compositors
+							// that do not support shaping, so this never breaks the
+							// window.
+							for (const eventName of ['show', 'resize', 'maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen']) {
+								this.on(eventName, () => scheduleRoundedWindowShape(this));
+							}
+							this.once('ready-to-show', () => scheduleRoundedWindowShape(this));
+							scheduleRoundedWindowShape(this);
 						}
 					}
 

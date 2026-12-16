@@ -203,6 +203,33 @@ function dragSegments(controls, metrics = METRICS) {
 	return { left: segmentsFor(left.length), right: segmentsFor(right.length) };
 }
 
+// Approximate a rounded window outline with 1 px-high rectangles. Electron's
+// `BrowserWindow.setShape()` only accepts rectangles, so the corners are built
+// as a staircase; with a small radius the steps are invisible at normal scale.
+// Coordinates are in DIP, matching getSize(). Returns a single full-window
+// rectangle for radius 0 (and for windows too small to round).
+function roundedWindowRects(width, height, radius) {
+	const w = Math.max(0, Math.round(Number(width) || 0));
+	const h = Math.max(0, Math.round(Number(height) || 0));
+	if (w === 0 || h === 0) return [];
+	let r = Math.max(0, Math.round(Number(radius) || 0));
+	r = Math.min(r, Math.floor(Math.min(w, h) / 2));
+	if (r === 0) return [{ x: 0, y: 0, width: w, height: h }];
+
+	const insetFor = (dy) => Math.round(r - Math.sqrt(Math.max(0, r * r - dy * dy)));
+	const rects = [];
+	for (let y = 0; y < r; y += 1) {
+		const inset = insetFor(r - y - 0.5);
+		rects.push({ x: inset, y, width: w - inset * 2, height: 1 });
+	}
+	if (h > r * 2) rects.push({ x: 0, y: r, width: w, height: h - r * 2 });
+	for (let y = h - r; y < h; y += 1) {
+		const inset = insetFor(y - (h - r) + 0.5);
+		rects.push({ x: inset, y, width: w - inset * 2, height: 1 });
+	}
+	return rects;
+}
+
 // Space each side of the tab bar must reserve. Cheap enough to call on every
 // preload query.
 function reservedFor(controls, metrics = METRICS) {
@@ -421,5 +448,6 @@ module.exports = {
 	reservedWidth,
 	reservedFor,
 	dragSegments,
+	roundedWindowRects,
 	buildControlCss,
 };

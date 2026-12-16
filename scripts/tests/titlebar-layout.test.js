@@ -246,3 +246,45 @@ test('dots style mirrors to the right edge with close nearest the corner', () =>
 	assert.equal(layout.metricsFor('dots'), layout.DOT_METRICS);
 	assert.equal(layout.metricsFor('glyph'), layout.METRICS);
 });
+
+test('roundedWindowRects builds a clipped corner outline', () => {
+	const w = 400;
+	const h = 300;
+	const r = 12;
+	const rects = layout.roundedWindowRects(w, h, r);
+	assert.ok(rects.length > 1);
+	// Top row is inset; the central band spans the full width.
+	assert.ok(rects[0].x > 0);
+	assert.equal(rects[0].y, 0);
+	assert.equal(rects[0].height, 1);
+	assert.equal(rects[0].width, w - rects[0].x * 2);
+	const middle = rects.find((rect) => rect.height > 1);
+	assert.deepEqual(middle, { x: 0, y: r, width: w, height: h - r * 2 });
+	// Every row stays inside the window box.
+	for (const rect of rects) {
+		assert.ok(rect.x >= 0 && rect.y >= 0);
+		assert.ok(rect.x + rect.width <= w);
+		assert.ok(rect.y + rect.height <= h);
+	}
+	// Bottom rows mirror the top rows.
+	assert.equal(rects[rects.length - 1].x, rects[0].x);
+	assert.equal(rects[rects.length - 1].y, h - 1);
+});
+
+test('roundedWindowRects degrades safely', () => {
+	assert.deepEqual(layout.roundedWindowRects(0, 100, 12), []);
+	assert.deepEqual(layout.roundedWindowRects(100, 0, 12), []);
+	assert.deepEqual(layout.roundedWindowRects(100, 80, 0), [{ x: 0, y: 0, width: 100, height: 80 }]);
+	assert.deepEqual(layout.roundedWindowRects(100, 80, -5), [{ x: 0, y: 0, width: 100, height: 80 }]);
+	// Radius is clamped to half the shortest side and never overlaps rows.
+	const tiny = layout.roundedWindowRects(10, 8, 40);
+	assert.ok(tiny.length > 1);
+	const covered = new Set();
+	for (const rect of tiny) {
+		for (let y = rect.y; y < rect.y + rect.height; y += 1) {
+			assert.ok(!covered.has(y), `row ${y} covered twice`);
+			covered.add(y);
+		}
+	}
+	assert.equal(covered.size, 8);
+});
