@@ -840,11 +840,21 @@ Module.prototype.require = function(id) {
 					}
 					app.on('browser-window-created', () => timingLog('browser-window-created'));
 
+					// Match the Windows desktop/web app for popups, inline views
+					// and any contents not built through our patched constructors.
+					if (process.platform === 'linux') {
+						try {
+							app.userAgentFallback = WIN_USER_AGENT;
+						} catch (_err) {
+							// Fallback is a convenience; per-contents UA still applies.
+						}
+					}
 					// Figma hosts the app UI in WebContentsView instances, so the
 					// BrowserWindow's own webContents may never load anything. Mark
 					// load progress on every contents object instead; the kind is
 					// included so markers stay distinguishable.
 					app.on('web-contents-created', (_event, contents) => {
+						if (process.platform === 'linux') applyWindowsUserAgent(contents);
 						try {
 							const kind = typeof contents.getType === 'function' ? contents.getType() : 'contents';
 							contents.once('dom-ready', () => {
@@ -1015,6 +1025,21 @@ Module.prototype.require = function(id) {
 					}
 					super(options);
 					timingLog(isTrayWindow ? 'tray-window-created' : 'main-window-created');
+
+					if (process.platform === 'linux' && customChrome && NATIVE_WAYLAND && WINDOW_CORNER_RADIUS > 0) {
+						// Figma resets the window background on native-theme updates
+						// (`setBackgroundColor(p$())`). An opaque surface fills the
+						// rounded cut-outs on Wayland, so keep the surface transparent
+						// for the lifetime of the custom-chrome window.
+						const setTransparent = this.setBackgroundColor.bind(this);
+						this.setBackgroundColor = () => {
+							try {
+								setTransparent('#00000000');
+							} catch (_err) {
+								// Window already destroyed.
+							}
+						};
+					}
 
 					if (process.platform === 'linux' && !isTrayWindow) {
 						// Window lifecycle in the log: a window that is created but

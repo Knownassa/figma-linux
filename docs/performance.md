@@ -394,7 +394,12 @@ transparent (`#00000000`) and clipped with Electron 45's
 on Cutefish Wayland: the whole window, including WebContentsView content, is
 clipped to the same rounded outline; Electron keeps hit-testing the cut-out.
 The traffic-light glyphs now also reveal together on group hover, matching
-macOS.
+macOS. Figma's `nativeTheme` listener calls `win.setBackgroundColor(...)`; on
+native Wayland that is pinned to `#00000000` so a theme switch cannot turn the
+transparent surface opaque and fill the rounded corners. The Windows
+User-Agent is now also applied through `app.userAgentFallback` and
+`web-contents-created`, covering popups, previews and inline web app views
+that are not built through the patched constructors.
 
 ## Negative results (do not repeat)
 

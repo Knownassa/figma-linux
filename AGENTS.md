@@ -139,8 +139,10 @@ Intercepts `Module.prototype.require('electron')` and returns a `Proxy`:
   dots, ignoring host GTK layout) is the default on every desktop, even non-
   Cutefish OSes; `FIGMA_TITLEBAR` overrides it (`system|native`, plus the
   `macos` alias).
-- Spoofs a **Windows User-Agent** on web contents (enables desktop/local-font
-  flows).
+- Spoofs a **Windows User-Agent** on every web contents (constructors,
+  `web-contents-created` for popups/inline views, and `app.userAgentFallback`)
+  so the embedded web app and its child windows match the Windows client
+  (enables desktop/local-font flows).
 - Clamps restored window bounds that no longer land on any display (monitor
   unplugged/rearranged, or a compositor whose X screen is smaller than its
   desktop) into the best-overlapping work area, keeping the requested size.
@@ -163,7 +165,10 @@ Intercepts `Module.prototype.require('electron')` and returns a `Proxy`:
   shell view is created with a transparent background
   (`setBackgroundColor("#00000000")`), so a frameless window needs an opaque
   `--color-bg-toolbar` strip (`body::before`, 38 px, `z-index:-1`, no pointer
-  events) behind the tab bar.
+  events) behind the tab bar. On native Wayland the custom-chrome window is
+  transparent so `View.setBorderRadius` can clip it; `setBackgroundColor` is
+  pinned to `#00000000` on those windows because Figma resets the window
+  background on native-theme updates, which would fill the rounded corners.
 
 ### `scripts/titlebar-layout.js`
 Pure helpers for the title-bar modes, required by the wrapper and copied
