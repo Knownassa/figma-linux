@@ -80,28 +80,21 @@ function scoreNameRecord(platformID, encodingID, languageID) {
 	return score;
 }
 
-// Read a name table at given file offset/length and return a map of nameID -> string.
-function readNameTable(fd, tableOffset, tableLength) {
-	if (tableLength < 6) return {};
-	const headerBuf = Buffer.alloc(6);
-	fs.readSync(fd, headerBuf, 0, 6, tableOffset);
-	const count = headerBuf.readUInt16BE(2);
-	const stringOffset = headerBuf.readUInt16BE(4);
-	const recordsLen = count * 12;
-	if (recordsLen + 6 > tableLength) return {};
-	const recordsBuf = Buffer.alloc(recordsLen);
-	fs.readSync(fd, recordsBuf, 0, recordsLen, tableOffset + 6);
+// Name tables are normally a few KB; reading one in a single pread avoids a
+// syscall per selected name record. Pathologically huge tables keep the
+// streaming reader so memory stays bounded.
+const MAX_FULL_NAME_TABLE = 4 * 1024 * 1024;
 
-	// Pick best record per nameID.
+function collectNames(buf, tableOffset, tableLength, stringOffset, recordsStart, count) {
 	const best = new Map(); // nameID -> { score, plat, enc, len, off }
 	for (let i = 0; i < count; i++) {
-		const base = i * 12;
-		const platformID = recordsBuf.readUInt16BE(base);
-		const encodingID = recordsBuf.readUInt16BE(base + 2);
-		const languageID = recordsBuf.readUInt16BE(base + 4);
-		const nameID = recordsBuf.readUInt16BE(base + 6);
-		const length = recordsBuf.readUInt16BE(base + 8);
-		const offset = recordsBuf.readUInt16BE(base + 10);
+		const base = recordsStart + i * 12;
+		const platformID = buf.readUInt16BE(base);
+		const encodingID = buf.readUInt16BE(base + 2);
+		const languageID = buf.readUInt16BE(base + 4);
+		const nameID = buf.readUInt16BE(base + 6);
+		const length = buf.readUInt16BE(base + 8);
+		const offset = buf.readUInt16BE(base + 10);
 		// Only collect IDs we care about.
 		if (nameID !== 1 && nameID !== 2 && nameID !== 4 && nameID !== 6 && nameID !== 16 && nameID !== 17) continue;
 		const score = scoreNameRecord(platformID, encodingID, languageID);
@@ -110,14 +103,17 @@ function readNameTable(fd, tableOffset, tableLength) {
 			best.set(nameID, { score, platformID, encodingID, length, offset });
 		}
 	}
+	return best;
+}
 
+function decodeSelectedNames(best, tableOffset, tableLength, stringOffset, readBytes) {
 	const result = {};
 	for (const [nameID, r] of best.entries()) {
 		if (r.length === 0) continue;
-		const stringDataOffset = tableOffset + stringOffset + r.offset;
-		if (stringDataOffset + r.length > tableOffset + tableLength) continue;
-		const strBuf = Buffer.alloc(r.length);
-		fs.readSync(fd, strBuf, 0, r.length, stringDataOffset);
+		const relOffset = stringOffset + r.offset;
+		if (tableOffset + relOffset + r.length > tableOffset + tableLength) continue;
+		const strBuf = readBytes(relOffset, r.length);
+		if (!strBuf) continue;
 		// Windows is always UTF-16BE (encoding 1 BMP, encoding 10 UCS-4 we treat as UTF-16BE pairs).
 		let decoded;
 		if (r.platformID === 3) decoded = bigEndianUtf16(strBuf);
@@ -127,23 +123,70 @@ function readNameTable(fd, tableOffset, tableLength) {
 	return result;
 }
 
+// Read a name table at given file offset/length and return a map of nameID -> string.
+function readNameTable(fd, tableOffset, tableLength) {
+	if (tableLength < 6) return {};
+	if (tableLength <= MAX_FULL_NAME_TABLE) {
+		const buf = Buffer.allocUnsafe(tableLength);
+		let bytesRead;
+		try {
+			bytesRead = fs.readSync(fd, buf, 0, tableLength, tableOffset);
+		} catch {
+			return {};
+		}
+		if (bytesRead < 6) return {};
+		const view = bytesRead === tableLength ? buf : buf.subarray(0, bytesRead);
+		const count = view.readUInt16BE(2);
+		const stringOffset = view.readUInt16BE(4);
+		const recordsLen = count * 12;
+		if (recordsLen + 6 > view.length) return {};
+		const best = collectNames(view, tableOffset, tableLength, stringOffset, 6, count);
+		return decodeSelectedNames(best, tableOffset, tableLength, stringOffset, (rel, len) => {
+			if (rel + len > view.length) return null;
+			return view.subarray(rel, rel + len);
+		});
+	}
+
+	const headerBuf = Buffer.alloc(6);
+	fs.readSync(fd, headerBuf, 0, 6, tableOffset);
+	const count = headerBuf.readUInt16BE(2);
+	const stringOffset = headerBuf.readUInt16BE(4);
+	const recordsLen = count * 12;
+	if (recordsLen + 6 > tableLength) return {};
+	const recordsBuf = Buffer.alloc(recordsLen);
+	fs.readSync(fd, recordsBuf, 0, recordsLen, tableOffset + 6);
+	const best = collectNames(recordsBuf, tableOffset, tableLength, stringOffset, 0, count);
+	return decodeSelectedNames(best, tableOffset, tableLength, stringOffset, (rel, len) => {
+		const strBuf = Buffer.alloc(len);
+		fs.readSync(fd, strBuf, 0, len, tableOffset + rel);
+		return strBuf;
+	});
+}
+
 // Read one face's offset table at a given file offset and resolve table directory entries.
 // Returns map: tag -> { offset, length }.
+const INITIAL_DIRECTORY_BYTES = 12 + 64 * 16;
 function readTableDirectory(fd, faceOffset) {
-	const headerBuf = Buffer.alloc(12);
-	fs.readSync(fd, headerBuf, 0, 12, faceOffset);
-	const sfntVersion = headerBuf.readUInt32BE(0);
+	const firstBuf = Buffer.allocUnsafe(INITIAL_DIRECTORY_BYTES);
+	const firstRead = fs.readSync(fd, firstBuf, 0, INITIAL_DIRECTORY_BYTES, faceOffset);
+	if (firstRead < 12) return null;
+	const sfntVersion = firstBuf.readUInt32BE(0);
 	if (sfntVersion !== SFNT_TTF && sfntVersion !== SFNT_OTF_CFF && sfntVersion !== SFNT_TRUE && sfntVersion !== SFNT_TYP1) {
 		return null;
 	}
-	const numTables = headerBuf.readUInt16BE(4);
+	const numTables = firstBuf.readUInt16BE(4);
 	if (numTables === 0 || numTables > 256) return null;
 	const recordsLen = numTables * 16;
-	const recordsBuf = Buffer.alloc(recordsLen);
-	fs.readSync(fd, recordsBuf, 0, recordsLen, faceOffset + 12);
+	let recordsBuf = firstBuf;
+	let recordsStart = 12;
+	if (12 + recordsLen > firstRead) {
+		recordsBuf = Buffer.allocUnsafe(recordsLen);
+		fs.readSync(fd, recordsBuf, 0, recordsLen, faceOffset + 12);
+		recordsStart = 0;
+	}
 	const tables = {};
 	for (let i = 0; i < numTables; i++) {
-		const base = i * 16;
+		const base = recordsStart + i * 16;
 		const tag = recordsBuf.toString('latin1', base, base + 4);
 		const offset = recordsBuf.readUInt32BE(base + 8);
 		const length = recordsBuf.readUInt32BE(base + 12);
@@ -166,23 +209,20 @@ function parseFace(fd, faceOffset) {
 	if (!family) return null;
 	const postscript = names[6] || `${family}-${style}`.replace(/\s+/g, '');
 
-	// Weight: OS/2 usWeightClass at offset 4.
+	// Weight (OS/2 offset 4) and stretch (OS/2 offset 6) are adjacent, so one
+	// 4-byte read covers both.
 	let weight = 400;
+	let stretch = 5;
 	const os2 = tables['OS/2'];
 	if (os2 && os2.length >= 8) {
-		const buf = Buffer.alloc(4);
-		fs.readSync(fd, buf, 0, 4, os2.offset + 4);
-		weight = buf.readUInt16BE(0);
-		// Some fonts set weight 0; normalize to 400.
-		if (weight === 0) weight = 400;
-	}
-
-	// Stretch: OS/2 usWidthClass at offset 6.
-	let stretch = 5;
-	if (os2 && os2.length >= 8) {
-		const buf = Buffer.alloc(2);
-		fs.readSync(fd, buf, 0, 2, os2.offset + 6);
-		stretch = widthClassToStretch(buf.readUInt16BE(0));
+		const buf = Buffer.allocUnsafe(4);
+		const n = fs.readSync(fd, buf, 0, 4, os2.offset + 4);
+		if (n >= 2) {
+			weight = buf.readUInt16BE(0);
+			// Some fonts set weight 0; normalize to 400.
+			if (weight === 0) weight = 400;
+		}
+		if (n >= 4) stretch = widthClassToStretch(buf.readUInt16BE(2));
 	}
 
 	// Italic: head.macStyle bit 1 (offset 44 in head table).

@@ -220,6 +220,15 @@ test('dots style draws coloured traffic lights at the layout side', () => {
 	assert.match(out.css, /left:52px!important/);
 });
 
+test('macOS dots reveal all glyphs together while hovering the group', () => {
+	const { css } = layout.buildControlCss(
+		{ left: ['close', 'minimize', 'maximize'], right: [] },
+		{ dark: true, style: 'dots' }
+	);
+	assert.match(css, /html body:has\(#__CLOSE_CAPTION_BUTTON__:hover\) #__MAXIMIZE_CAPTION_BUTTON__ svg/);
+	assert.match(css, /html body:has\(#__MINIMIZE_CAPTION_BUTTON__:hover\) #__CLOSE_CAPTION_BUTTON__ svg/);
+});
+
 test('default macOS dots geometry reserves 76 px and drags in the gaps', () => {
 	const controls = { left: ['close', 'minimize', 'maximize'], right: [] };
 	const metrics = layout.metricsFor('dots');

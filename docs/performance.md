@@ -352,6 +352,50 @@ It runs only on Wayland sessions, before Electron starts, and is a subset of the
 still forces XWayland. The wrapper's bounds clamp remains as a second line of
 defence for restorable positions that no longer land on a display.
 
+## Cold-scan syscall reduction (2026-12-20)
+
+The first-launch font scan parsed every font with ~18 positional reads per file
+(signature, table directory header/records, name header/records, one read per
+name string, separate OS/2 weight/stretch reads). `scripts/font-enum/` now:
+
+- opens each font once (the TTC sniffer no longer closes and reopens
+  single-face files), and imports `ttf-parser` once instead of per file;
+- reads the SFNT header plus the first 64 table records in one pread, falling
+  back to a second read only for larger directories;
+- reads the whole `name` table (capped at 4 MB, streaming fallback above that)
+  and decodes the selected records from memory;
+- reads OS/2 weight and stretch with one 4-byte pread.
+
+Same machine, same 393 installed font files, `node scripts/font-enum/bench.js 5`:
+
+| Metric | Before | After |
+| --- | --- | --- |
+| `getFonts()` cold (no cache file) | 404 ms | **96 ms** (~4.2× faster) |
+| `getFonts()` warm (same process) | ~4.6 ms | ~5 ms (unchanged, stat-bound) |
+| `getFonts()` reload (warm cache) | ~7–13 ms | ~7–13 ms (unchanged) |
+| Files parsed on cold scan | 393 | 393 (same results) |
+
+Launcher startup also avoids two avoidable spawns: the Wayland XWayland screen
+check and the GLX check now share one cached `xdpyinfo` output (one probe per
+launch instead of two), and `register_url_scheme` parses `mimeapps.list` with
+shell builtins instead of spawning `awk`. The native stub no longer issues a
+startup HTTP fetch to the external font agent: it is contacted lazily from
+`getFonts()` and skipped entirely when the built-in helper owns the port
+(avoiding self-requests every 60 s).
+
+## macOS-style rounded corners on native Wayland (2026-12-20)
+
+The launcher switches to native Wayland when XWayland's screen is smaller than
+the desktop (Cutefish: 1920x1080 root vs 3840x1080 desktop). `setShape()` is
+X11-only, so those windows had square corners despite the X11/XWayland screenshot
+in the README. On native Wayland the custom-chrome window is now created
+transparent (`#00000000`) and clipped with Electron 45's
+`win.contentView.setBorderRadius(12)` (0 while maximized/fullscreen). Verified
+on Cutefish Wayland: the whole window, including WebContentsView content, is
+clipped to the same rounded outline; Electron keeps hit-testing the cut-out.
+The traffic-light glyphs now also reveal together on group hover, matching
+macOS.
+
 ## Negative results (do not repeat)
 
 - **Preconnect/warm-up for `www.figma.com`.** The remote shell spends ~580 ms
@@ -399,16 +443,14 @@ defence for restorable positions that no longer land on a display.
   ~580 ms of server/CDN TTFB plus ~475 ms of Figma's remote JS; both are served
   by Figma, and a preconnect warm-up made it worse (see Negative results). Only
   pursue this with evidence of a local (renderer/main-process) contribution.
-- Defer non-essential main-process work (external-agent fetch, built-in agent
-  bind) until after first paint. The stub's whole module load is only ~15–30 ms,
-  so measure before bothering; the `fc-list`/discovery work is the larger part.
-- Cut the cold-start font scan, but know the floor first: parsing all 397 faces
-  takes only **~40–60 ms** on the test machine (475 files, positional reads of
-  just the name/OS2/head/post tables; warm 41 ms, cold 59 ms). A single
-  `fc-list --format` query could remove most of that, but fontconfig's
-  weight/width/slant scales differ from the OS/2 values Figma expects, so it
-  needs a validated mapping — for at most ~30 ms. Remaining cold-start font
-  time is discovery (~30 ms) and writing the 132 KB cache file.
+- Defer remaining non-essential main-process work (built-in agent bind) until
+  after first paint if profiling shows it matters; the external-agent fetch is
+  already lazy (2026-12-20).
+- Cold-start font scan is now ~96 ms for 393 files (see 2026-12-20); the
+  remaining floor is discovery (~30 ms), parsing, and writing the cache file.
+  A single `fc-list --format` query could remove most of the parse, but
+  fontconfig's weight/width/slant scales differ from the OS/2 values Figma
+  expects, so it needs a validated mapping.
 - Close the discovery gap for fonts installed into a directory that had no
   fonts when the list was saved (today bounded by the 24 h max age). Options:
   watch the default font roots/subdirectories, or accept the bound.

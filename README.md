@@ -181,7 +181,7 @@ By default the app always uses the **CutefishOS look** on every Linux desktop �
 - Dimmed when unfocused, hidden in fullscreen
 - Host desktop GTK layout ignored, so the app looks identical everywhere
 - Only the gaps between the dots are used for dragging, so the dots stay clickable
-- Rounded outer window corners on every desktop (X11/XWayland `setShape`, 12 px; native Wayland defers to the compositor)
+- Rounded outer window corners on every desktop (X11/XWayland `setShape`, native Wayland `View.setBorderRadius` on a transparent surface, 12 px)
 - Edge and corner resizing restored by `scripts/titlebar-preload.js`
 
 The tab-bar menu chevron is hidden; the application menu is still installed and is shown by desktops that provide a global application menu (e.g. Cutefish's panel), while Figma's own in-app menu and keyboard shortcuts keep working.
@@ -285,7 +285,7 @@ All environment variables are additive and optional.
 | Variable | Effect |
 | --- | --- |
 | `FIGMA_TITLEBAR=cutefish\|macos\|system\|native` | Window chrome. `cutefish` (default) = CutefishOS-style traffic-light dots on the left, fixed on every OS; `macos` = alias; `system` = desktop glyph buttons per GTK layout; `native` = window-manager decorations. |
-| `FIGMA_WINDOW_RADIUS` | Rounded outer window corner radius in px for custom chrome on X11/XWayland (default `12`; `0` disables). Native Wayland relies on the compositor. |
+| `FIGMA_WINDOW_RADIUS` | Rounded outer window corner radius in px for custom chrome (default `12`; `0` disables). Applied via `setShape` on X11/XWayland and `contentView.setBorderRadius` on native Wayland. |
 | `FIGMA_USE_WAYLAND=1` | Force native Wayland. |
 | `FIGMA_USE_X11=1` | Force X11/XWayland even when native Wayland is available. |
 | `FIGMA_RENDERER=auto\|hardware\|software` | Graphics mode selection. |
@@ -343,7 +343,7 @@ The build script performs a multi-stage pipeline:
 1. **Extract** — Downloads (or uses a local copy of) `FigmaSetup.exe`, unpacks the Squirrel/NuGet package, and reaches `app.asar`.
 2. **Detect** — Reads the Electron version from `Figma.exe` and installs the matching Electron runtime and `@electron/asar`.
 3. **Patch** — Applies Linux-specific fixes to the extracted `app.asar`:
-   - Uses a frameless window with one CutefishOS-style rounded title bar and rounded outer corners on every desktop; `FIGMA_TITLEBAR=system|native` switches styles.
+   - Uses a frameless window with one macOS-like CutefishOS-style rounded title bar and rounded outer corners on every desktop, including native Wayland; `FIGMA_TITLEBAR=system|native` switches styles.
    - Stubs Windows/macOS native modules (`bindings.node`, `desktop_rust.node`) with JS equivalents.
    - Spoofs the renderer User-Agent as Windows so Figma enables desktop and local-font flows.
    - Starts a built-in Linux font helper and scans system/user font directories.

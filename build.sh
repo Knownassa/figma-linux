@@ -1148,7 +1148,9 @@ const jsCode = \`
       el.classList.remove('js-fullscreen-wheel-event-capture');
     });
     // Ensure scrollContainer actually scrolls
-    document.querySelectorAll('[class*=\"scrollContainer--E33Ej\"], [class*=\"desktop_dropdown_container--scrollContainer\"]').forEach(el => {
+    // Match the hashed scroll container class prefix so a Figma CSS hash
+    // change does not silently break tray scrolling.
+    document.querySelectorAll('[class*=\"scrollContainer--\"], [class*=\"desktop_dropdown_container--scrollContainer\"]').forEach(el => {
       el.style.overflowY = 'auto';
       el.style.flex = '1 1 0%';
       el.style.minHeight = '0';

@@ -257,7 +257,7 @@ window is native Wayland):
 | `FIGMA_USE_X11=1` | Force X11/XWayland even if Wayland opt-in |
 | `FIGMA_RENDERER=auto\|hardware\|software` | Graphics mode selection |
 | `FIGMA_TITLEBAR=cutefish\|macos\|system\|native` | Window chrome: `cutefish` (default) = CutefishOS-style rounded title bar with red/yellow/green traffic-light dots on the left, used on every desktop even non-Cutefish OSes and fixed regardless of host GTK layout; `macos` = alias for the same fixed dots; `system` = frameless desktop-style glyph buttons matching GTK layout and theme; `native` = window-manager decorations and hidden Figma caption buttons |
-| `FIGMA_WINDOW_RADIUS` | Outer window corner radius in px for custom-chrome modes on X11/XWayland (default `12`, `0` disables). Applied via `BrowserWindow.setShape()` so non-Cutefish desktops get the same rounded window outline; native Wayland has no shape API and leaves rounding to the compositor |
+| `FIGMA_WINDOW_RADIUS` | Outer window corner radius in px for custom-chrome modes (default `12`, `0` disables). Applied via `BrowserWindow.setShape()` on X11/XWayland and `win.contentView.setBorderRadius()` on a transparent native-Wayland window, so every desktop gets the same rounded outline |
 | `FIGMA_ELECTRON_VERSION` | Override detected Electron version |
 | `FIGMA_ASAR_VERSION` | Override `@electron/asar` version (default 4.2.0) |
 | `FIGMA_FONT_CACHE_FILE` | Override persistent font-metadata cache path |
@@ -461,9 +461,9 @@ Current state / candidates:
 - **Done: one CutefishOS-style title bar on every desktop
   (`FIGMA_TITLEBAR=cutefish`, default; `macos` alias)**. The main and detached
   windows are created frameless and clipped to a 12 px rounded outline with
-  `setShape()` on X11/XWayland (`FIGMA_WINDOW_RADIUS`, 0 disables; native
-  Wayland leaves rounding to the compositor), so the outer window matches the
-  CutefishOS compositor on every desktop. They are created frameless; the pre-existing caption button IDs
+  `setShape()` on X11/XWayland, or `win.contentView.setBorderRadius()` on a
+  transparent surface on native Wayland (`FIGMA_WINDOW_RADIUS`, 0 disables), so
+  the outer window matches the CutefishOS/macOS look on every desktop. They are created frameless; the pre-existing caption button IDs
   (`#__CLOSE_CAPTION_BUTTON__`, `#__MINIMIZE_CAPTION_BUTTON__`,
   `#__MAXIMIZE_CAPTION_BUTTON__`) are restyled at runtime inside Figma's own
   38 px tab bar, and the menu chevron is hidden. By default the controls are

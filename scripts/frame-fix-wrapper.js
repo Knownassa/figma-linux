@@ -541,9 +541,6 @@ let windowShapeWarningLogged = false;
 
 function applyRoundedWindowShape(win) {
 	if (!win || win.isDestroyed() || !CUSTOM_CHROME) return;
-	// Native Wayland has no window-region API; the compositor owns the
-	// outline there. The launcher defaults to XWayland, where shaping works.
-	if (NATIVE_WAYLAND) return;
 	let width;
 	let height;
 	let maximized = false;
@@ -576,9 +573,30 @@ function applyRoundedWindowShape(win) {
 			// Fall back to the explicit maximize flag.
 		}
 	}
+	const roundCorners = WINDOW_CORNER_RADIUS > 0 && !fullscreen && !maximized;
+	// Native Wayland has no window-region API. Electron 45's View can still
+	// clip a transparent window to a rounded rectangle (and the cut-out area
+	// keeps receiving clicks), so the macOS-style outline works there too.
+	if (NATIVE_WAYLAND) {
+		const view = win.contentView;
+		if (!view || typeof view.setBorderRadius !== 'function') return;
+		try {
+			view.setBorderRadius(roundCorners ? WINDOW_CORNER_RADIUS : 0);
+			if (!windowShapeLogged && roundCorners) {
+				windowShapeLogged = true;
+				console.log(`[Frame Fix] Rounded window corners applied (${WINDOW_CORNER_RADIUS}px, Wayland)`);
+			}
+		} catch (err) {
+			if (!windowShapeWarningLogged) {
+				windowShapeWarningLogged = true;
+				console.log(`[Frame Fix] Rounded window corners unavailable: ${err && err.message}`);
+			}
+		}
+		return;
+	}
 	const full = [{ x: 0, y: 0, width, height }];
 	let rects = full;
-	if (WINDOW_CORNER_RADIUS > 0 && !fullscreen && !maximized) {
+	if (roundCorners) {
 		try {
 			rects = titlebarLayout && typeof titlebarLayout.roundedWindowRects === 'function'
 				? titlebarLayout.roundedWindowRects(width, height, WINDOW_CORNER_RADIUS)
@@ -680,6 +698,11 @@ function installShellTitlebar(contents) {
 		shellTitlebarContents.add(contents);
 		contents.once('destroyed', () => shellTitlebarContents.delete(contents));
 		applyShellTitlebarCss(contents);
+		// Sync initial window state too: the shell can load after the window
+		// was already blurred or fullscreened, so waiting for a transition
+		// event would leave the controls in the wrong visual state.
+		setShellClass(contents, 'figma-linux-inactive', !win.isFocused());
+		setShellClass(contents, 'figma-linux-fullscreen', win.isFullScreen());
 		console.log(`[Frame Fix] titlebar styling applied (${TITLEBAR_MODE})`);
 	} catch (_err) {
 		// Cosmetic only.
@@ -951,16 +974,28 @@ Module.prototype.require = function(id) {
 						// plus titlebar-preload.js. Native mode: WM frame remains.
 						options.frame = !customChrome;
 						if (customChrome) {
-							// A transparent surface has nothing to hit-test on some
-							// compositors: clicks fall through to the window behind.
-							// The main window must be opaque; the shell view is
-							// transparent on top of this colour.
-							if (options.transparent) options.transparent = false;
-							const bg = typeof options.backgroundColor === 'string' ? options.backgroundColor : '';
-							if (!bg || /^#[0-9a-f]{2}00{6}$/i.test(bg) || /^#0{6,8}$/i.test(bg) || bg === 'transparent') {
-								const dark = !(electronModule && electronModule.nativeTheme)
-									|| electronModule.nativeTheme.shouldUseDarkColors !== false;
-								options.backgroundColor = dark ? '#2c2c2c' : '#ffffff';
+							const waylandRounded = NATIVE_WAYLAND && WINDOW_CORNER_RADIUS > 0;
+							if (waylandRounded) {
+								// Native Wayland cannot shape a window via X11 regions.
+								// A transparent surface plus contentView.setBorderRadius()
+								// clips the whole window (including WebContentsViews) to
+								// the same rounded outline as X11, with the cut-out area
+								// still capturing clicks.
+								options.transparent = true;
+								options.backgroundColor = '#00000000';
+								options.roundedCorners = true;
+							} else {
+								// A transparent surface has nothing to hit-test on some
+								// X11 compositors: clicks fall through to the window behind.
+								// The main window must be opaque; the shell view is
+								// transparent on top of this colour.
+								if (options.transparent) options.transparent = false;
+								const bg = typeof options.backgroundColor === 'string' ? options.backgroundColor : '';
+								if (!bg || /^#[0-9a-f]{2}00{6}$/i.test(bg) || /^#0{6,8}$/i.test(bg) || bg === 'transparent') {
+									const dark = !(electronModule && electronModule.nativeTheme)
+										|| electronModule.nativeTheme.shouldUseDarkColors !== false;
+									options.backgroundColor = dark ? '#2c2c2c' : '#ffffff';
+								}
 							}
 						}
 						diagLog(

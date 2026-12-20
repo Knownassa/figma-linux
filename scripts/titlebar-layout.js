@@ -348,8 +348,16 @@ function buildControlCss(controls, options = {}) {
 				`${controlSelector(name)} svg *{fill:${c.glyph}!important;stroke:none!important}`
 			);
 		}
-		// Glyphs appear while hovering the group, as on macOS.
-		parts.push(`${idList(used, ':hover svg')},\n${idList(used, ':focus-visible svg')}{opacity:.8!important}`);
+		// Glyphs appear on all three lights while hovering the group, as on macOS.
+		const groupHoverSelectors = [];
+		for (const trigger of used) {
+			for (const target of used) {
+				groupHoverSelectors.push(`html body:has(#${BUTTON_IDS[trigger]}:hover) #${BUTTON_IDS[target]} svg`);
+			}
+		}
+		parts.push(`${groupHoverSelectors.join(',\n')}{opacity:.8!important}`);
+		// Keyboard focus on a single button still reveals its glyph.
+		parts.push(`${idList(used, ':focus-visible svg')}{opacity:.8!important}`);
 		parts.push(`${idList(used, ':active')}{filter:brightness(.85)!important}`);
 		parts.push(
 			`${used.map((name) => `html.figma-linux-inactive ${controlSelector(name)}`).join(',\n')}{` +

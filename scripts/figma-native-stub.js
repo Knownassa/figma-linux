@@ -41,6 +41,10 @@ let cachedAgentFontsJson = null;
 let cachedAgentFontsTimestamp = 0;
 let fetchInProgress = false;
 let builtInFontAgentServer = null;
+// True once our own helper owns the port. There is no point fetching the
+// external-agent URL then: it would be an HTTP request to ourselves that
+// re-enters the same font cache on the event loop.
+let builtInFontAgentActive = false;
 
 function normalizeAgentFontsResponse(data) {
 	try {
@@ -86,7 +90,7 @@ function fetchAgentFontsInBackground() {
 }
 
 function getFontsFromExternalAgent() {
-	if (FONT_AGENT_DISABLED) return null;
+	if (FONT_AGENT_DISABLED || builtInFontAgentActive) return null;
 	if (!cachedAgentFontsJson || Date.now() - cachedAgentFontsTimestamp >= FONTS_CACHE_TTL_MS) {
 		fetchAgentFontsInBackground();
 	}
@@ -193,12 +197,14 @@ function startBuiltInFontAgent() {
 	server.on('error', (err) => {
 		// EADDRINUSE normally means the user already runs figma-agent-linux.
 		// Keep startup non-fatal and let getFonts() use the native scanner fallback.
+		builtInFontAgentActive = false;
 		if (err && err.code !== 'EADDRINUSE') {
 			console.error('[figma-native-stub] built-in font helper failed:', err.message);
 		}
 	});
 	server.listen(port, hostname, () => {
 		builtInFontAgentServer = server;
+		builtInFontAgentActive = true;
 	});
 }
 
@@ -398,7 +404,8 @@ function scheduleFontPrewarm() {
 	});
 }
 
-fetchAgentFontsInBackground();
+// No network request at module load: the external agent is only contacted
+// lazily from getFonts(), and never when the built-in helper owns the port.
 startBuiltInFontAgent();
 scheduleFontPrewarm();
 

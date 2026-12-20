@@ -55,17 +55,43 @@ detect_display_backend() {
 	return 0
 }
 
+# Cache the `xdpyinfo` output for the current DISPLAY so the Wayland screen
+# check and the renderer/GLX check share a single probe process per launch.
+# Sets: _x11_probe_output, returns 0 when the probe succeeded.
+_x11_probe_display=''
+_x11_probe_output=''
+_x11_probe_ok=0
+probe_x11_display() {
+	local display="${DISPLAY:-}"
+	[[ -n $display ]] || return 1
+	if [[ $_x11_probe_display == "$display" ]]; then
+		(( _x11_probe_ok )) && return 0
+		return 1
+	fi
+	_x11_probe_display="$display"
+	_x11_probe_ok=0
+	command -v xdpyinfo > /dev/null 2>&1 || return 1
+	local output
+	if command -v timeout > /dev/null 2>&1; then
+		output=$(LC_ALL=C timeout 3s xdpyinfo -display "$display" 2>/dev/null) || return 1
+	else
+		output=$(LC_ALL=C xdpyinfo -display "$display" 2>/dev/null) || return 1
+	fi
+	_x11_probe_output="$output"
+	_x11_probe_ok=1
+	return 0
+}
+
 # Returns: 0 if the X screen covers the desktop, 1 if it is smaller (or if the
 # geometry cannot be determined, in which case callers keep XWayland).
 xwayland_screen_covers_desktop() {
-	local root desktop
-	command -v xdpyinfo > /dev/null 2>&1 || return 0
+	local desktop
 	command -v xprop > /dev/null 2>&1 || return 0
-	root=$(xdpyinfo 2>/dev/null | awk '/dimensions:/{print $2; exit}')
-	desktop=$(xprop -root _NET_DESKTOP_GEOMETRY 2>/dev/null | sed -n 's/.*= *//p' | head -n 1)
-	[[ $root =~ ^([0-9]+)x([0-9]+)$ ]] || return 0
+	probe_x11_display || return 0
+	[[ $_x11_probe_output =~ dimensions:[[:space:]]*([0-9]+)x([0-9]+) ]] || return 0
 	local root_w=${BASH_REMATCH[1]} root_h=${BASH_REMATCH[2]}
-	[[ $desktop =~ ^([0-9]+),[[:space:]]*([0-9]+)$ ]] || return 0
+	desktop=$(xprop -root _NET_DESKTOP_GEOMETRY 2>/dev/null) || return 0
+	[[ $desktop =~ _NET_DESKTOP_GEOMETRY.*=[[:space:]]*([0-9]+),[[:space:]]*([0-9]+) ]] || return 0
 	local desk_w=${BASH_REMATCH[1]} desk_h=${BASH_REMATCH[2]}
 	if (( desk_w > root_w || desk_h > root_h )); then
 		return 1
@@ -88,12 +114,9 @@ select_renderer() {
 		hardware) log_message 'Renderer: Electron defaults (hardware requested)' ;;
 		software) selected_renderer='software'; log_message 'Renderer: SwiftShader (software requested)' ;;
 		auto)
-			local display_info
 			if [[ ( $is_wayland != true || $use_x11_on_wayland == true ) && -n ${DISPLAY:-} ]] \
-				&& command -v xdpyinfo > /dev/null 2>&1 && command -v timeout > /dev/null 2>&1 \
-				&& display_info=$(LC_ALL=C timeout 3s xdpyinfo -display "$DISPLAY" -queryExtensions 2>/dev/null) \
-				&& [[ $display_info == *'number of extensions:'* ]]; then
-				if [[ ! $display_info =~ (^|[[:space:]])GLX([[:space:]]|$) ]]; then
+				&& probe_x11_display && [[ $_x11_probe_output == *'number of extensions:'* ]]; then
+				if [[ ! $_x11_probe_output =~ (^|[[:space:]])GLX([[:space:]]|$) ]]; then
 					selected_renderer='software'
 					log_message 'Renderer: SwiftShader (X11 display has no GLX)'
 				else
@@ -204,18 +227,31 @@ register_url_scheme() {
 	# elsewhere. A different default is still overwritten, exactly as before.
 	local config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
 	local mimeapps="$config_home/mimeapps.list"
-	if [[ -f $mimeapps ]] && awk -v id="$desktop_id" '
-		/^\[/ { in_defaults = ($0 == "[Default Applications]"); next }
-		in_defaults && /^x-scheme-handler\/figma=/ {
-			value = substr($0, length("x-scheme-handler/figma=") + 1)
-			split(value, entries, ";")
-			first = entries[1]
-			gsub(/^[ \t]+|[ \t]+$/, "", first)
-			if (first == id) { found = 1; exit }
-		}
-		END { exit found ? 0 : 1 }
-	' "$mimeapps"; then
-		return 0
+	if [[ -r $mimeapps ]]; then
+		# Parse with shell builtins only: spawning awk here costs a process on
+		# every launch for a file that is usually a few dozen lines.
+		local line value first in_defaults=0
+		while IFS= read -r line || [[ -n $line ]]; do
+			line=${line%$'\r'}
+			if [[ $line == \[* ]]; then
+				if [[ $line == '[Default Applications]' ]]; then
+					in_defaults=1
+				else
+					in_defaults=0
+				fi
+				continue
+			fi
+			if (( in_defaults )) && [[ $line == x-scheme-handler/figma=* ]]; then
+				value=${line#x-scheme-handler/figma=}
+				first=${value%%;*}
+				first=${first%$'\r'}
+				first=${first#"${first%%[![:space:]]*}"}
+				first=${first%"${first##*[![:space:]]}"}
+				if [[ $first == "$desktop_id" ]]; then
+					return 0
+				fi
+			fi
+		done < "$mimeapps"
 	fi
 
 	xdg-mime default "$desktop_id" x-scheme-handler/figma > /dev/null 2>&1 || true

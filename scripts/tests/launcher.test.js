@@ -8,9 +8,12 @@ const launcher = path.resolve(__dirname, '../launcher-common.sh');
 
 function launchArgs(options = {}) {
   const probe = options.probe ?? 'printf "number of extensions: 1\\n    GLX (opcode: 150)\\n"';
+  const marker = options.marker ? `echo call >> "${options.marker}"; ` : '';
+  const xprop = options.xpropProbe ? `xprop() { ${options.xpropProbe}; }` : '';
   return execFileSync('bash', ['-c', `source "$1"
     log_message() { :; }
-    xdpyinfo() { ${probe}; }
+    xdpyinfo() { ${marker}${probe}; }
+    ${xprop}
     timeout() { shift; "$@"; }
     ${options.missingTools ? 'unset -f xdpyinfo timeout; PATH=/nonexistent' : ''}
     detect_display_backend
@@ -42,6 +45,41 @@ test('XWayland retains X11 compatibility backend and probes that display', () =>
   const args = launchArgs({ probe: 'printf "number of extensions: 0\\n"', env: { WAYLAND_DISPLAY: 'wayland-0' } });
   assert.ok(args.includes('--ozone-platform=x11'));
   assert.ok(args.includes('--use-angle=swiftshader'));
+});
+
+test('Wayland XWayland checks share a single xdpyinfo probe', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'figma-probe-'));
+  const marker = path.join(dir, 'calls');
+  try {
+    const args = launchArgs({
+      marker,
+      probe: 'printf "dimensions:    1920x1080 pixels\\nnumber of extensions: 2\\n    GLX\\n"',
+      xpropProbe: "printf '_NET_DESKTOP_GEOMETRY(CARDINAL) = 1920, 1080\\n'",
+      env: { WAYLAND_DISPLAY: 'wayland-0' },
+    });
+    assert.ok(args.includes('--ozone-platform=x11'));
+    assert.ok(!args.includes('--use-angle=swiftshader'));
+    assert.equal(fs.readFileSync(marker, 'utf8').trim().split('\n').length, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('smaller XWayland screen switches to native Wayland automatically', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'figma-probe-'));
+  const marker = path.join(dir, 'calls');
+  try {
+    const args = launchArgs({
+      marker,
+      probe: 'printf "dimensions:    1920x1080 pixels\\nnumber of extensions: 2\\n    GLX\\n"',
+      xpropProbe: "printf '_NET_DESKTOP_GEOMETRY(CARDINAL) = 3840, 1080\\n'",
+      env: { WAYLAND_DISPLAY: 'wayland-0' },
+    });
+    assert.ok(args.includes('--ozone-platform=wayland'));
+    assert.equal(fs.readFileSync(marker, 'utf8').trim().split('\n').length, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('native Wayland opt-in bypasses X11 probe', () => {
@@ -117,6 +155,13 @@ test('url scheme registration skips xdg-mime when the default is already ours', 
 test('url scheme registration accepts our entry first in a semicolon list', () => {
   const calls = registerUrlScheme({
     mimeapps: '[Default Applications]\nx-scheme-handler/figma=figma-desktop.desktop;browser.desktop;\n',
+  });
+  assert.equal(calls, '');
+});
+
+test('url scheme registration trims whitespace and CRLF around the first entry', () => {
+  const calls = registerUrlScheme({
+    mimeapps: '[Default Applications]\r\nx-scheme-handler/figma= figma-desktop.desktop ;browser.desktop\r\n',
   });
   assert.equal(calls, '');
 });
