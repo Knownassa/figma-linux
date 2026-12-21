@@ -19,6 +19,41 @@ class Emitter {
   emit(event, ...args) { for (const fn of this._handlers[event] || []) fn(...args); }
 }
 
+class FakeView extends Emitter {
+  constructor() {
+    super();
+    this.bounds = { x: 0, y: 0, width: 800, height: 600 };
+    this.radius = null;
+    this.children = [];
+  }
+  getBounds() { return this.bounds; }
+  setBounds(bounds) { this.bounds = bounds; this.emit('bounds-changed'); }
+  setBorderRadius(radius) { this.radius = radius; }
+  addChildView(child) { this.children.push(child); }
+  removeChildView(child) { this.children = this.children.filter((c) => c !== child); }
+}
+
+let cssSeq = 0;
+class FakeWebContentsView extends FakeView {
+  constructor() {
+    super();
+    this.backgroundColor = null;
+    const contents = new Emitter();
+    contents.userAgent = 'default';
+    contents.setUserAgent = (ua) => { contents.userAgent = ua; };
+    contents.inserted = new Map();
+    contents.insertCSS = async (css) => {
+      const key = 'css-' + (++cssSeq);
+      contents.inserted.set(key, css);
+      return key;
+    };
+    contents.removeInsertedCSS = async (key) => { contents.inserted.delete(key); };
+    contents.isDestroyed = () => false;
+    this.webContents = contents;
+  }
+  setBackgroundColor(color) { this.backgroundColor = color; }
+}
+
 class FakeWindow extends Emitter {
   constructor(options) {
     super();
@@ -26,7 +61,7 @@ class FakeWindow extends Emitter {
     this.background = options.backgroundColor;
     this.destroyed = false;
     this.webContents = { userAgent: 'default', setUserAgent(ua) { this.userAgent = ua; } };
-    this.contentView = { radius: null, setBorderRadius(r) { this.radius = r; } };
+    this.contentView = new FakeView();
     FakeWindow.windows.push(this);
   }
   static fromWebContents() { return null; }
@@ -36,10 +71,12 @@ class FakeWindow extends Emitter {
   isDestroyed() { return this.destroyed; }
   isMaximized() { return false; }
   isFullScreen() { return false; }
+  getBounds() { return { x: 0, y: 0, width: 800, height: 600 }; }
+  setBounds() {}
   getContentBounds() { return { x: 0, y: 0, width: 800, height: 600 }; }
   setSize() {}
   setBackgroundColor(color) { this.background = color; }
-  loadURL() { return Promise.resolve(); }
+  loadURL(url) { this.loadedUrl = url; return Promise.resolve(); }
   destroy() { this.destroyed = true; }
 }
 FakeWindow.windows = [];
@@ -56,6 +93,7 @@ const app = {
 const electron = {
   app,
   BrowserWindow: FakeWindow,
+  WebContentsView: FakeWebContentsView,
   Menu: { setApplicationMenu() {} },
   nativeTheme: { shouldUseDarkColors: true, on() {} },
   ipcMain: { on() {} },
@@ -84,7 +122,23 @@ const win = new patched.BrowserWindow({
 });
 win.setBackgroundColor('#383838');
 
+const fullView = new patched.WebContentsView({});
+fullView.setBounds({ x: 0, y: 0, width: 768, height: 568 });
+win.contentView.addChildView(fullView);
+// Figma sets the theme background after adding; the wrapper keeps the view
+// transparent but remembers the request for when it leaves the window.
+fullView.setBackgroundColor('#383838');
+fullView.webContents.emit('dom-ready');
+
+// Figma's shell strip only touches the top corners of the window.
+const shellView = new patched.WebContentsView({});
+shellView.setBounds({ x: 0, y: 0, width: 768, height: 38 });
+win.contentView.addChildView(shellView);
+shellView.setBackgroundColor('#00000000');
+shellView.webContents.emit('dom-ready');
+
 setTimeout(() => {
+  const lastCss = (view) => Array.from(view.webContents.inserted.values()).pop() || null;
   console.log(JSON.stringify({
     fallback: app.userAgentFallback,
     popupUa: popup.userAgent,
@@ -92,11 +146,18 @@ setTimeout(() => {
     background: win.background,
     transparent: win.options.transparent,
     roundedCorners: win.options.roundedCorners,
+    hasShadow: win.options.hasShadow,
     radius: win.contentView.radius,
+    insetBounds: win.contentView.getBounds(),
+    shadowLoaded: typeof win.loadedUrl === 'string' && win.loadedUrl.startsWith('data:text/html'),
     frame: win.options.frame,
+    fullCss: lastCss(fullView),
+    shellCss: lastCss(shellView),
+    fullBackground: fullView.backgroundColor,
+    fullRequestedBackground: fullView.__figmaRequestedBackground,
   }));
   process.exit(0);
-}, 60);
+}, 80);
 `;
 
 function runFixture(ozone) {
@@ -125,18 +186,30 @@ test('Windows User-Agent is applied to every web contents, including popups', ()
   assert.match(out.winUa, winUa);
 });
 
-test('native Wayland keeps the transparent surface and rounded corners after setBackgroundColor', () => {
-  const out = runFixture('wayland');
+function assertRoundedInsetWindow(out) {
   assert.equal(out.transparent, true);
-  assert.equal(out.roundedCorners, true);
   assert.equal(out.frame, false);
   assert.equal(out.background, '#00000000');
-  assert.equal(out.radius, 12);
+  assert.equal(out.radius, 0);
+  assert.equal(out.hasShadow, false);
+  assert.deepEqual(out.insetBounds, { x: 16, y: 16, width: 768, height: 568 });
+  assert.equal(out.shadowLoaded, true);
+  // Full-window views round all four corners in the page via clip-path, with
+  // a transparent view background so the shadow/desktop shows through.
+  assert.match(
+    out.fullCss,
+    /background:linear-gradient\(transparent,transparent\)!important;clip-path:inset\(0 round 12px 12px 12px 12px\)!important/
+  );
+  assert.equal(out.fullBackground, '#00000000');
+  assert.equal(out.fullRequestedBackground, '#383838');
+  // A top strip only rounds its top corners; the seam below stays square.
+  assert.match(out.shellCss, /clip-path:inset\(0 round 12px 12px 0px 0px\)!important/);
+}
+
+test('native Wayland uses transparent inset content with CSS-rounded views and shadow', () => {
+  assertRoundedInsetWindow(runFixture('wayland'));
 });
 
-test('X11 still allows Figma to change the opaque window background', () => {
-  const out = runFixture('x11');
-  assert.equal(out.transparent, undefined);
-  assert.equal(out.background, '#383838');
-  assert.equal(out.radius, null);
+test('X11 uses the same CSS-rounded views, inset, and shadow instead of an opaque square window', () => {
+  assertRoundedInsetWindow(runFixture('x11'));
 });

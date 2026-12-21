@@ -256,6 +256,24 @@ test('dots style mirrors to the right edge with close nearest the corner', () =>
 	assert.equal(layout.metricsFor('glyph'), layout.METRICS);
 });
 
+test('caption glyph wrapper and svg are centred in the round button', () => {
+	for (const style of ['dots', 'glyph']) {
+		const { css } = layout.buildControlCss(
+			{ left: ['close', 'minimize', 'maximize'], right: [] },
+			{ dark: true, style }
+		);
+		const spanSelectors = css.split('\n').filter((line) => line.includes(' > span'));
+		assert.equal(spanSelectors.length, 3);
+		assert.match(css, /html body #__CLOSE_CAPTION_BUTTON__ > span,/);
+		assert.match(css, /html body #__MINIMIZE_CAPTION_BUTTON__ > span,/);
+		assert.match(
+			css,
+			/#__MAXIMIZE_CAPTION_BUTTON__ > span\{display:flex!important;align-items:center!important;justify-content:center!important;width:100%!important;height:100%!important;/
+		);
+		assert.match(css, /#__MAXIMIZE_CAPTION_BUTTON__ svg\{display:block!important;margin:0!important;/);
+	}
+});
+
 test('roundedWindowRects builds a clipped corner outline', () => {
 	const w = 400;
 	const h = 300;

@@ -200,6 +200,18 @@ const WINDOW_CORNER_RADIUS = (() => {
 	return Math.max(0, Math.min(40, value));
 })();
 
+// CutefishOS-style drop shadow drawn behind the rounded window. The outer
+// margin is transparent so the CSS shadow in the unused root page is visible;
+// Figma's views sit inside an inset content view and are rounded per view with
+// CSS. Works on X11/XWayland and native Wayland regardless of whether the
+// compositor draws shadows for frameless windows. FIGMA_WINDOW_SHADOW=0
+// disables it.
+const WINDOW_SHADOW_ENABLED = process.env.FIGMA_WINDOW_SHADOW !== '0';
+const WINDOW_SHADOW_MARGIN =
+	WINDOW_CORNER_RADIUS > 0 && WINDOW_SHADOW_ENABLED
+		? Math.min(16, Math.max(8, Math.round(WINDOW_CORNER_RADIUS * 1.33)))
+		: 0;
+
 // Whether the window runs natively on Wayland (set when the electron module is
 // intercepted). Used to pick the drag/resize strategy in the preload.
 let NATIVE_WAYLAND = false;
@@ -247,9 +259,17 @@ html body #__MAXIMIZE_CAPTION_BUTTON__{
 html body #__CLOSE_CAPTION_BUTTON__{left:12px!important;background-color:#ff5f57!important;fill:#5c0000!important}
 html body #__MINIMIZE_CAPTION_BUTTON__{left:32px!important;background-color:#febc2e!important;fill:#5c3d00!important}
 html body #__MAXIMIZE_CAPTION_BUTTON__{left:52px!important;background-color:#28c840!important;fill:#0b4d12!important}
+html body #__CLOSE_CAPTION_BUTTON__ > span,
+html body #__MINIMIZE_CAPTION_BUTTON__ > span,
+html body #__MAXIMIZE_CAPTION_BUTTON__ > span{
+  display:flex!important;align-items:center!important;justify-content:center!important;
+  width:100%!important;height:100%!important;margin:0!important;padding:0!important;
+  line-height:0!important;flex:none!important
+}
 html body #__CLOSE_CAPTION_BUTTON__ svg,
 html body #__MINIMIZE_CAPTION_BUTTON__ svg,
 html body #__MAXIMIZE_CAPTION_BUTTON__ svg{
+  display:block!important;margin:0!important;flex:none!important;vertical-align:middle!important;
   width:8px!important;height:8px!important;opacity:0;transition:opacity .12s ease
 }
 html body :is(#__CLOSE_CAPTION_BUTTON__,#__MINIMIZE_CAPTION_BUTTON__,#__MAXIMIZE_CAPTION_BUTTON__):hover svg,
@@ -529,18 +549,43 @@ function barBackgroundCss(dark) {
 	].join('');
 }
 
-// Electron can clip a window to an arbitrary rectangle list (X11 and Windows).
-// Use it to give the frameless app the same rounded outer corners that the
-// CutefishOS compositor draws, so other desktops look identical. The shape is
-// reapplied after every geometry change because it is expressed in window
-// coordinates. On platforms/compositors that do not implement setShape the
-// call is a harmless no-op.
-const windowShapeTimers = new WeakMap();
+// Rounded corners + CutefishOS-style shell shadow on every Linux desktop
+// (X11, XWayland and native Wayland).
+//
+// The window is transparent; its root content view is inset by
+// WINDOW_SHADOW_MARGIN, while the unused BrowserWindow webContents paints a
+// CSS drop shadow behind it. Figma's WebContentsViews are children of that
+// inset content view and use getContentBounds(), which subtracts the same inset.
+//
+// Electron 45's View.setBorderRadius() does not clip a child WebContentsView
+// once the view is inset (its mask stays anchored to the window origin), so the
+// rounding is applied in Chromium's compositor via injected CSS instead:
+// each WebContentsView gets a transparent background and an `html` clip-path
+// whose rounded corners are enabled only for the window edges that view
+// touches. That rounds the outer silhouette on every desktop while keeping
+// interior seams (shell strip above the app view, split tabs) square. Maximize/
+// fullscreen collapses the inset and radius to zero.
+const windowFrameStates = new WeakMap();
+const roundedViewStates = new WeakMap();
 let windowShapeLogged = false;
 let windowShapeWarningLogged = false;
 
-function applyRoundedWindowShape(win) {
-	if (!win || win.isDestroyed() || !CUSTOM_CHROME) return;
+function windowShadowDocument() {
+	const m = WINDOW_SHADOW_MARGIN;
+	const r = WINDOW_CORNER_RADIUS;
+	const html =
+		'<!doctype html><html><head><meta charset="utf-8"><style>' +
+		'html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent}' +
+		`div{position:fixed;left:${m}px;top:${m}px;right:${m}px;bottom:${m}px;` +
+		`border-radius:${r}px;pointer-events:none;` +
+		// Keep the blur + offset within the transparent margin so the shadow
+		// fades out before the window edge instead of ending in a hard rim.
+		'box-shadow:0 4px 11px rgba(0,0,0,.45),0 1px 3px rgba(0,0,0,.35)}' +
+		'</style></head><body><div></div></body></html>';
+	return 'data:text/html;charset=utf-8,' + encodeURIComponent(html);
+}
+
+function windowFrameFor(win) {
 	let width;
 	let height;
 	let maximized = false;
@@ -550,9 +595,9 @@ function applyRoundedWindowShape(win) {
 		maximized = win.isMaximized();
 		fullscreen = win.isFullScreen();
 	} catch (_err) {
-		return;
+		return null;
 	}
-	if (width < 2 || height < 2) return;
+	if (width < 2 || height < 2) return null;
 	// Some window managers do not report the maximized state promptly (or at
 	// all); treat a window that fills its display's work area as maximized so
 	// maximized windows keep square corners like the CutefishOS compositor.
@@ -573,34 +618,311 @@ function applyRoundedWindowShape(win) {
 			// Fall back to the explicit maximize flag.
 		}
 	}
-	const roundCorners = WINDOW_CORNER_RADIUS > 0 && !fullscreen && !maximized;
-	// Native Wayland has no window-region API. Electron 45's View can still
-	// clip a transparent window to a rounded rectangle (and the cut-out area
-	// keeps receiving clicks), so the macOS-style outline works there too.
-	if (NATIVE_WAYLAND) {
-		const view = win.contentView;
-		if (!view || typeof view.setBorderRadius !== 'function') return;
+	const round = WINDOW_CORNER_RADIUS > 0 && !fullscreen && !maximized;
+	return {
+		width,
+		height,
+		round,
+		radius: round ? WINDOW_CORNER_RADIUS : 0,
+		margin: round ? WINDOW_SHADOW_MARGIN : 0,
+	};
+}
+
+function roundedViewClipCss(win, view) {
+	const frameState = windowFrameStates.get(win);
+	const frame = frameState && frameState.frame;
+	if (!frame || !frame.round) return '';
+	const radius = WINDOW_CORNER_RADIUS;
+	const contentWidth = frame.width - 2 * frame.margin;
+	const contentHeight = frame.height - 2 * frame.margin;
+	if (contentWidth <= 0 || contentHeight <= 0) return '';
+	let bounds;
+	try {
+		bounds = view.getBounds();
+	} catch (_err) {
+		return '';
+	}
+	if (!bounds || bounds.width <= 0 || bounds.height <= 0) return '';
+	const tol = 2;
+	const touchesLeft = bounds.x <= tol;
+	const touchesTop = bounds.y <= tol;
+	const touchesRight = bounds.x + bounds.width >= contentWidth - tol;
+	const touchesBottom = bounds.y + bounds.height >= contentHeight - tol;
+	const tl = touchesLeft && touchesTop ? radius : 0;
+	const tr = touchesRight && touchesTop ? radius : 0;
+	const br = touchesRight && touchesBottom ? radius : 0;
+	const bl = touchesLeft && touchesBottom ? radius : 0;
+	if (!tl && !tr && !br && !bl) return '';
+	// The transparent gradient stops the page's html/body background from
+	// propagating to Chromium's root canvas (which is not clipped by the
+	// root element's clip-path). The body's own background stays intact and is
+	// clipped together with all page content.
+	return (
+		'html{background:linear-gradient(transparent,transparent)!important;' +
+		`clip-path:inset(0 round ${tl}px ${tr}px ${br}px ${bl}px)!important}`
+	);
+}
+
+async function drainRoundedViewClip(view) {
+	const state = roundedViewStates.get(view);
+	if (!state || state.updating) return;
+	state.updating = true;
+	try {
+		while (state.appliedCss !== state.desiredCss) {
+			const target = state.desiredCss;
+			const contents = view.webContents;
+			if (!contents || (typeof contents.isDestroyed === 'function' && contents.isDestroyed())) {
+				state.key = null;
+				state.appliedCss = target;
+				break;
+			}
+			if (state.key) {
+				const oldKey = state.key;
+				state.key = null;
+				try {
+					await contents.removeInsertedCSS(oldKey);
+				} catch (_err) {
+					// Navigation may already have dropped the stylesheet.
+				}
+			}
+			if (!target) {
+				state.appliedCss = target;
+				continue;
+			}
+			let key = null;
+			try {
+				key = await contents.insertCSS(target);
+			} catch (_err) {
+				// Page not ready yet; force refresh on dom-ready retries.
+				state.key = null;
+				state.appliedCss = target;
+				break;
+			}
+			if (key && (!view.__figmaRoundedWin || state.desiredCss !== target)) {
+				try {
+					await contents.removeInsertedCSS(key);
+				} catch (_err) {
+					// Ignore stale stylesheet cleanup failures.
+				}
+				continue;
+			}
+			state.key = key;
+			state.appliedCss = target;
+		}
+	} finally {
+		state.updating = false;
+		if (state.appliedCss !== state.desiredCss) {
+			drainRoundedViewClip(view).catch(() => {});
+		}
+	}
+}
+
+function refreshRoundedViewClip(view, force) {
+	const state = roundedViewStates.get(view);
+	if (!state) return;
+	const win = view.__figmaRoundedWin;
+	let css = '';
+	if (win && !win.isDestroyed()) {
 		try {
-			view.setBorderRadius(roundCorners ? WINDOW_CORNER_RADIUS : 0);
-			if (!windowShapeLogged && roundCorners) {
+			css = roundedViewClipCss(win, view);
+		} catch (_err) {
+			css = '';
+		}
+	}
+	if (!force && css === state.desiredCss) return;
+	state.desiredCss = css;
+	if (force) state.appliedCss = null;
+	drainRoundedViewClip(view).catch(() => {});
+}
+
+function scheduleRoundedViewUpdate(view) {
+	const state = roundedViewStates.get(view);
+	if (!state || state.timer) return;
+	state.timer = setTimeout(() => {
+		state.timer = null;
+		refreshRoundedViewClip(view, false);
+	}, 0);
+}
+
+function trackRoundedView(win, child) {
+	if (
+		!child ||
+		typeof child.setBounds !== 'function' ||
+		typeof child.setBackgroundColor !== 'function' ||
+		!child.webContents
+	) {
+		return;
+	}
+	const frameState = windowFrameStates.get(win);
+	if (!frameState) return;
+	if (child.__figmaRoundedWin && child.__figmaRoundedWin !== win) {
+		untrackRoundedView(child.__figmaRoundedWin, child);
+	}
+	if (child.__figmaRoundedWin === win) {
+		frameState.views.add(child);
+		refreshRoundedViewClip(child, false);
+		return;
+	}
+	let state = roundedViewStates.get(child);
+	if (!state) {
+		state = { timer: null, key: null, desiredCss: '', appliedCss: null, updating: false };
+		roundedViewStates.set(child, state);
+		const originalSetBounds = child.setBounds.bind(child);
+		child.setBounds = (bounds, ...rest) => {
+			const result = originalSetBounds(bounds, ...rest);
+			scheduleRoundedViewUpdate(child);
+			return result;
+		};
+		try {
+			child.on('bounds-changed', () => scheduleRoundedViewUpdate(child));
+		} catch (_err) {
+			// Layout events are optional.
+		}
+		const contents = child.webContents;
+		if (contents && typeof contents.on === 'function') {
+			// CSS inserted into the previous document is gone after a navigation.
+			const resetClip = () => {
+				state.key = null;
+				state.appliedCss = null;
+			};
+			contents.on('did-navigate', () => {
+				resetClip();
+			});
+			contents.on('dom-ready', () => {
+				// do not attempt to remove a key belonging to the previous document
+				state.key = null;
+				state.appliedCss = null;
+				refreshRoundedViewClip(child, true);
+				scheduleRoundedViewUpdate(child);
+			});
+			contents.on('did-finish-load', () => {
+				// Retry only if the dom-ready insertion did not land.
+				if (state.key) return;
+				resetClip();
+				refreshRoundedViewClip(child, true);
+				scheduleRoundedViewUpdate(child);
+			});
+		}
+	}
+	if (!child.__figmaBackgroundHooked) {
+		const originalSetBackground = child.setBackgroundColor.bind(child);
+		child.__figmaOriginalSetBackgroundColor = originalSetBackground;
+		child.__figmaBackgroundHooked = true;
+		child.setBackgroundColor = (color) => {
+			child.__figmaRequestedBackground = color;
+			return originalSetBackground(child.__figmaRoundedWin ? '#00000000' : color);
+		};
+	}
+	child.__figmaRoundedWin = win;
+	frameState.views.add(child);
+	try {
+		child.__figmaOriginalSetBackgroundColor('#00000000');
+	} catch (_err) {
+		// Background is cosmetic if the view rejects it.
+	}
+	refreshRoundedViewClip(child, false);
+	// Bounds may not be final until the next layout pass.
+	scheduleRoundedViewUpdate(child);
+}
+
+function untrackRoundedView(win, child) {
+	if (!child || child.__figmaRoundedWin !== win) return;
+	child.__figmaRoundedWin = null;
+	const frameState = windowFrameStates.get(win);
+	if (frameState) frameState.views.delete(child);
+	const state = roundedViewStates.get(child);
+	if (state && state.timer) {
+		clearTimeout(state.timer);
+		state.timer = null;
+	}
+	try {
+		if (child.__figmaOriginalSetBackgroundColor) {
+			child.__figmaOriginalSetBackgroundColor(child.__figmaRequestedBackground || '#00000000');
+		}
+	} catch (_err) {
+		// Restoring the background is cosmetic.
+	}
+	refreshRoundedViewClip(child, true);
+}
+
+function applyRoundedWindowShape(win) {
+	if (!win || win.isDestroyed() || !CUSTOM_CHROME) return;
+	const frame = windowFrameFor(win);
+	if (!frame) return;
+	const view = win.contentView;
+	let state = windowFrameStates.get(win);
+	if (!state) {
+		state = { applying: false, frame: null, views: new Set() };
+		windowFrameStates.set(win, state);
+	}
+	state.frame = frame;
+	state.views = state.views || new Set();
+
+	if (view && typeof view.setBounds === 'function' && WINDOW_CORNER_RADIUS > 0) {
+		win.__figmaChromeInset = frame.margin;
+		const m = frame.margin;
+		const target = {
+			x: m,
+			y: m,
+			width: Math.max(0, frame.width - 2 * m),
+			height: Math.max(0, frame.height - 2 * m),
+		};
+		let current = null;
+		try {
+			if (typeof view.getBounds === 'function') current = view.getBounds();
+		} catch (_err) {
+			current = null;
+		}
+		const same =
+			current &&
+			current.x === target.x &&
+			current.y === target.y &&
+			current.width === target.width &&
+			current.height === target.height;
+		state.applying = true;
+		try {
+			if (!same && typeof view.setBounds === 'function') view.setBounds(target);
+			// The inset content view relies on per-view CSS clipping; an outer
+			// View radius would only clip at the window origin and is not needed.
+			if (typeof view.setBorderRadius === 'function') {
+				try {
+					view.setBorderRadius(0);
+				} catch (_err) {
+					// Optional.
+				}
+			}
+			if (!windowShapeLogged && frame.round) {
 				windowShapeLogged = true;
-				console.log(`[Frame Fix] Rounded window corners applied (${WINDOW_CORNER_RADIUS}px, Wayland)`);
+				console.log(
+					`[Frame Fix] Rounded window corners + shadow applied (${WINDOW_CORNER_RADIUS}px, inset ${m}px)`
+				);
 			}
 		} catch (err) {
 			if (!windowShapeWarningLogged) {
 				windowShapeWarningLogged = true;
 				console.log(`[Frame Fix] Rounded window corners unavailable: ${err && err.message}`);
 			}
+		} finally {
+			state.applying = false;
+		}
+		for (const child of Array.from(state.views)) {
+			refreshRoundedViewClip(child, false);
+			scheduleRoundedViewUpdate(child);
 		}
 		return;
 	}
-	const full = [{ x: 0, y: 0, width, height }];
+
+	// Fallback for Electron builds without View.setBounds or radius disabled:
+	// clip the window with an X11 region. No inset shadow margin can be shown.
+	win.__figmaChromeInset = 0;
+	const full = [{ x: 0, y: 0, width: frame.width, height: frame.height }];
 	let rects = full;
-	if (roundCorners) {
+	if (frame.round) {
 		try {
-			rects = titlebarLayout && typeof titlebarLayout.roundedWindowRects === 'function'
-				? titlebarLayout.roundedWindowRects(width, height, WINDOW_CORNER_RADIUS)
-				: full;
+			rects =
+				titlebarLayout && typeof titlebarLayout.roundedWindowRects === 'function'
+					? titlebarLayout.roundedWindowRects(frame.width, frame.height, WINDOW_CORNER_RADIUS)
+					: full;
 		} catch (_err) {
 			rects = full;
 		}
@@ -621,15 +943,58 @@ function applyRoundedWindowShape(win) {
 
 function scheduleRoundedWindowShape(win) {
 	if (!win || win.isDestroyed() || !CUSTOM_CHROME) return;
-	const previous = windowShapeTimers.get(win);
-	if (previous) clearTimeout(previous);
-	windowShapeTimers.set(
-		win,
-		setTimeout(() => {
-			windowShapeTimers.delete(win);
-			applyRoundedWindowShape(win);
-		}, 16)
-	);
+	applyRoundedWindowShape(win);
+}
+
+// Electron resets the root content view to the full window on every resize.
+// Put the rounded inset back whenever it changes back, unless we caused it.
+// Also watch Figma's WebContentsViews as they are added/removed/bounds-changed
+// so their CSS rounding follows the window silhouette.
+function watchWindowContentView(win) {
+	try {
+		const view = win.contentView;
+		if (!view) return;
+		try {
+			if (typeof view.addChildView === 'function') {
+				const originalAddChildView = view.addChildView.bind(view);
+				view.addChildView = (child, index) => {
+					const result = originalAddChildView(child, index);
+					try {
+						trackRoundedView(win, child);
+					} catch (_err) {
+						// Clipping is cosmetic; never break view attachment.
+					}
+					return result;
+				};
+			}
+			if (typeof view.removeChildView === 'function') {
+				const originalRemoveChildView = view.removeChildView.bind(view);
+				view.removeChildView = (child) => {
+					try {
+						untrackRoundedView(win, child);
+					} catch (_err) {
+						// Ignore clipping cleanup errors.
+					}
+					return originalRemoveChildView(child);
+				};
+			}
+		} catch (_err) {
+			// Optional child-view hooks.
+		}
+		if (typeof view.on !== 'function') return;
+		view.on('bounds-changed', () => {
+			try {
+				if (!win || win.isDestroyed()) return;
+				const state = windowFrameStates.get(win);
+				if (state && state.applying) return;
+				applyRoundedWindowShape(win);
+			} catch (_err) {
+				// Layout notifications must never break the window.
+			}
+		});
+	} catch (_err) {
+		// Optional layout observer.
+	}
 }
 
 function shellTitlebarCss() {
@@ -984,21 +1349,19 @@ Module.prototype.require = function(id) {
 						// plus titlebar-preload.js. Native mode: WM frame remains.
 						options.frame = !customChrome;
 						if (customChrome) {
-							const waylandRounded = NATIVE_WAYLAND && WINDOW_CORNER_RADIUS > 0;
-							if (waylandRounded) {
-								// Native Wayland cannot shape a window via X11 regions.
-								// A transparent surface plus contentView.setBorderRadius()
-								// clips the whole window (including WebContentsViews) to
-								// the same rounded outline as X11, with the cut-out area
-								// still capturing clicks.
+							if (WINDOW_CORNER_RADIUS > 0) {
+								// All Linux desktops: transparent surface + an inset
+								// contentView with per-WebContentsView CSS clip-path
+								// rounding + CSS shadow in the root webContents. This
+								// works even where KWin/GNOME ignore X11/Wayland shapes
+								// and WM shadows. hasShadow:false avoids a duplicate
+								// compositor shadow where one exists.
 								options.transparent = true;
 								options.backgroundColor = '#00000000';
-								options.roundedCorners = true;
+								options.hasShadow = false;
 							} else {
-								// A transparent surface has nothing to hit-test on some
-								// X11 compositors: clicks fall through to the window behind.
-								// The main window must be opaque; the shell view is
-								// transparent on top of this colour.
+								// Rounded corners/shell effect disabled: keep the old
+								// opaque window path.
 								if (options.transparent) options.transparent = false;
 								const bg = typeof options.backgroundColor === 'string' ? options.backgroundColor : '';
 								if (!bg || /^#[0-9a-f]{2}00{6}$/i.test(bg) || /^#0{6,8}$/i.test(bg) || bg === 'transparent') {
@@ -1026,11 +1389,11 @@ Module.prototype.require = function(id) {
 					super(options);
 					timingLog(isTrayWindow ? 'tray-window-created' : 'main-window-created');
 
-					if (process.platform === 'linux' && customChrome && NATIVE_WAYLAND && WINDOW_CORNER_RADIUS > 0) {
+					if (process.platform === 'linux' && customChrome && WINDOW_CORNER_RADIUS > 0) {
 						// Figma resets the window background on native-theme updates
 						// (`setBackgroundColor(p$())`). An opaque surface fills the
-						// rounded cut-outs on Wayland, so keep the surface transparent
-						// for the lifetime of the custom-chrome window.
+						// rounded cut-outs and the shadow margin, so keep the surface
+						// transparent for the lifetime of the custom-chrome window.
 						const setTransparent = this.setBackgroundColor.bind(this);
 						this.setBackgroundColor = () => {
 							try {
@@ -1039,6 +1402,17 @@ Module.prototype.require = function(id) {
 								// Window already destroyed.
 							}
 						};
+						this.__figmaChromeInset = WINDOW_SHADOW_MARGIN;
+						if (WINDOW_SHADOW_MARGIN > 0) {
+							// The root BrowserWindow webContents is unused by Figma
+							// (the UI lives in WebContentsViews); paint the CSS drop
+							// shadow there, behind the inset content view.
+							try {
+								this.loadURL(windowShadowDocument());
+							} catch (_err) {
+								// Shadow is cosmetic.
+							}
+						}
 					}
 
 					if (process.platform === 'linux' && !isTrayWindow) {
@@ -1080,14 +1454,17 @@ Module.prototype.require = function(id) {
 							this.on('leave-full-screen', () =>
 								setShellClass(this.__figmaShellContents, 'figma-linux-fullscreen', false)
 							);
-							// Keep the rounded outer outline in sync with the real
-							// window geometry. setShape() is a no-op on compositors
-							// that do not support shaping, so this never breaks the
-							// window.
+							// Keep the rounded outer outline and shadow inset in sync
+							// with the real window geometry. Runs synchronously on
+							// maximize/fullscreen so Figma's own listeners (registered
+							// after construction) see the updated content bounds via
+							// getContentBounds().
+							const syncWindowFrame = () => applyRoundedWindowShape(this);
 							for (const eventName of ['show', 'resize', 'maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen']) {
-								this.on(eventName, () => scheduleRoundedWindowShape(this));
+								this.on(eventName, syncWindowFrame);
 							}
-							this.once('ready-to-show', () => scheduleRoundedWindowShape(this));
+							this.once('ready-to-show', syncWindowFrame);
+							watchWindowContentView(this);
 							scheduleRoundedWindowShape(this);
 						}
 					}
@@ -1122,17 +1499,25 @@ Module.prototype.require = function(id) {
 							const origGetContentBounds = this.getContentBounds.bind(this);
 
 							this.getContentBounds = () => {
+								// The contentView is inset by the transparent shadow
+								// margin (0 when maximized/fullscreen); Figma's views
+								// are children of it, so their logical content size
+								// must exclude the same inset on both sides.
+								const inset = this.__figmaChromeInset || 0;
 								if (calibrated && !this.isDestroyed()) {
 									const [w, h] = this.getSize();
-									const width = w - frameW;
-									const height = h - frameH;
+									const width = w - frameW - inset * 2;
+									const height = h - frameH - inset * 2;
 									// Guard against stale/invalid getSize() data during
 									// transitions — fall back rather than set child to 0x0.
 									if (width > 0 && height > 0) {
 										return { x: 0, y: 0, width, height };
 									}
 								}
-								return origGetContentBounds();
+								// Before calibration the native value already reflects
+								// the inset content view; only normalise the origin.
+								const fallback = origGetContentBounds();
+								return { x: 0, y: 0, width: fallback.width, height: fallback.height };
 							};
 
 							// For maximize/unmaximize/fullscreen, Chromium's layout cache
@@ -1168,8 +1553,12 @@ Module.prototype.require = function(id) {
 										if (this.isDestroyed()) return;
 										const [winW, winH] = this.getSize();
 										const cb = origGetContentBounds();
-										const fw = winW - cb.width;
-										const fh = winH - cb.height;
+										// Native getContentBounds() reflects the inset
+										// content view, so add the shadow margin back when
+										// measuring real WM frame overhead.
+										const insetNow = this.__figmaChromeInset || 0;
+										const fw = winW - cb.width - insetNow * 2;
+										const fh = winH - cb.height - insetNow * 2;
 										// Reject if content bounds are zero or overhead is
 										// implausibly large (would indicate a bad read).
 										if (cb.width > 0 && cb.height > 0 && fw >= 0 && fh >= 0
@@ -1196,8 +1585,9 @@ Module.prototype.require = function(id) {
 									console.log('[Frame Fix] Fallback calibration via show event');
 									const [winW, winH] = this.getSize();
 									const cb = origGetContentBounds();
-									const fw = winW - cb.width;
-									const fh = winH - cb.height;
+									const insetNow = this.__figmaChromeInset || 0;
+									const fw = winW - cb.width - insetNow * 2;
+									const fh = winH - cb.height - insetNow * 2;
 									if (cb.width > 0 && cb.height > 0 && fw >= 0 && fh >= 0
 										&& fw < 200 && fh < 200) {
 										frameW = fw;

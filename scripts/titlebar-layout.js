@@ -432,6 +432,19 @@ function buildControlCss(controls, options = {}) {
 		}
 	}
 
+	// Figma wraps each caption glyph in an inline `span.svg-container`; an
+	// inline box keeps the svg's baseline alignment and makes the glyph sit
+	// off-centre inside the round button. Make the wrapper fill the button as
+	// a flex box and remove the svg's inline baseline.
+	if (used.length) {
+		parts.push(
+			`${idList(used, ' > span')}{display:flex!important;align-items:center!important;justify-content:center!important;width:100%!important;height:100%!important;margin:0!important;padding:0!important;line-height:0!important;flex:none!important}`
+		);
+		parts.push(
+			`${idList(used, ' svg')}{display:block!important;margin:0!important;flex:none!important;vertical-align:middle!important}`
+		);
+	}
+
 	parts.push(...placements);
 
 	return {
