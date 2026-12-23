@@ -657,8 +657,14 @@ function roundedViewClipCss(win, view) {
 	// propagating to Chromium's root canvas (which is not clipped by the
 	// root element's clip-path). The body's own background stays intact and is
 	// clipped together with all page content.
+	//
+	// Pin html to the viewport first: Figma's shell/app pages can leave html
+	// with height 0 (content is positioned absolutely or inside leaf nodes), and
+	// clip-path clips to the element's own border box, so clipping a 0-height
+	// html hides the entire page (transparent window in windowed mode).
 	return (
-		'html{background:linear-gradient(transparent,transparent)!important;' +
+		'html{width:100%!important;height:100%!important;overflow:hidden!important;' +
+		'background:linear-gradient(transparent,transparent)!important;' +
 		`clip-path:inset(0 round ${tl}px ${tr}px ${br}px ${bl}px)!important}`
 	);
 }

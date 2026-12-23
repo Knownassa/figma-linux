@@ -196,9 +196,12 @@ function assertRoundedInsetWindow(out) {
   assert.equal(out.shadowLoaded, true);
   // Full-window views round all four corners in the page via clip-path, with
   // a transparent view background so the shadow/desktop shows through.
+  // html must be pinned to the viewport size first: Figma's shell/app pages
+  // can leave html at height 0, and clip-path on a 0-height html hides the
+  // whole page (transparent windowed window).
   assert.match(
     out.fullCss,
-    /background:linear-gradient\(transparent,transparent\)!important;clip-path:inset\(0 round 12px 12px 12px 12px\)!important/
+    /html\{width:100%!important;height:100%!important;overflow:hidden!important;background:linear-gradient\(transparent,transparent\)!important;clip-path:inset\(0 round 12px 12px 12px 12px\)!important\}/
   );
   assert.equal(out.fullBackground, '#00000000');
   assert.equal(out.fullRequestedBackground, '#383838');

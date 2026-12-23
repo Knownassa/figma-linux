@@ -179,8 +179,12 @@ Intercepts `Module.prototype.require('electron')` and returns a `Proxy`:
   `contentView` (wrapping `addChildView`/`removeChildView`/`setBounds`), keeps
   each view's background transparent while remembering Figma's requested
   colour, and injects
-  `html{background:linear-gradient(transparent,transparent)!important;
-  clip-path:inset(0 round …)!important}` on load/navigation. Only corners the
+  `html{width:100%!important;height:100%!important;overflow:hidden!important;
+  background:linear-gradient(transparent,transparent)!important;
+  clip-path:inset(0 round …)!important}` on load/navigation. The width/height
+  pinning is essential: Figma's shell/app pages can leave html at height 0, and
+  clip-path clips to the element box, so clipping a 0-height html hid the whole
+  page and left the window transparent in windowed mode. Only corners the
   view touches (against the content rect) are rounded, so the outer silhouette
   is rounded while interior seams (shell strip above the app view, split tabs)
   stay square. The gradient prevents html/body background propagation to the
